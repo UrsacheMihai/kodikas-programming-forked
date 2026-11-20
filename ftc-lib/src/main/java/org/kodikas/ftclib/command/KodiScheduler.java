@@ -37,6 +37,7 @@ public final class KodiScheduler {
     private final Subsystem[] subsystems = new Subsystem[MAX_SUBSYSTEMS];
     private final Command[] defaultCommands = new Command[MAX_SUBSYSTEMS];
     private final Command[] activeCommands = new Command[MAX_ACTIVE_COMMANDS];
+    private final Command[] stage3bSnapshot = new Command[MAX_ACTIVE_COMMANDS];
     private final Trigger[] triggers = new Trigger[MAX_TRIGGERS];
 
     private int subsystemCount = 0;
@@ -302,10 +303,14 @@ public final class KodiScheduler {
             triggers[i].poll(dtSeconds, this);
         }
 
-        // Stage 3b: Execute all active commands and retire finished commands
+        // Stage 3b: Snapshot and execute all active commands deterministically without slot-index bias
         for (int i = 0; i < MAX_ACTIVE_COMMANDS; i++) {
-            Command cmd = activeCommands[i];
-            if (cmd == null) {
+            stage3bSnapshot[i] = activeCommands[i];
+        }
+        for (int i = 0; i < MAX_ACTIVE_COMMANDS; i++) {
+            Command cmd = stage3bSnapshot[i];
+            stage3bSnapshot[i] = null;
+            if (cmd == null || activeCommands[i] != cmd) {
                 continue;
             }
             cmd.execute(dtSeconds);
