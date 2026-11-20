@@ -4,6 +4,8 @@ import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * Centralized REV Control Hub and Expansion Hub bulk-cache manager.
@@ -93,24 +95,88 @@ public final class LynxHubManager {
         }
         if (controlHub == null && allHubCount > 0) {
             controlHub = allHubs[0];
+            for (int i = 0; i < expansionHubCount; i++) {
+                if (expansionHubs[i] == controlHub) {
+                    for (int j = i; j < expansionHubCount - 1; j++) {
+                        expansionHubs[j] = expansionHubs[j + 1];
+                    }
+                    expansionHubs[expansionHubCount - 1] = null;
+                    expansionHubCount--;
+                    break;
+                }
+            }
         }
 
+        VoltageSensor preferredControlHubSensor = null;
+        double preferredControlHubVoltage = Double.NaN;
+        VoltageSensor fallbackPositiveSensor = null;
+        double fallbackPositiveVoltage = Double.NaN;
+        VoltageSensor firstNonNullSensor = null;
+
         for (VoltageSensor sensor : hardwareMap.voltageSensor) {
-            if (sensor != null) {
-                primaryVoltageSensor = sensor;
-                double v = sensor.getVoltage();
-                if (Double.isFinite(v) && v > 0.0) {
-                    latestBatteryVoltage = v;
-                }
-                break;
+            if (sensor == null) {
+                continue;
             }
+            if (firstNonNullSensor == null) {
+                firstNonNullSensor = sensor;
+            }
+            boolean isControlHubNamed = isControlHubVoltageSensor(hardwareMap, sensor);
+            double v = sensor.getVoltage();
+            boolean validPositive = Double.isFinite(v) && v > 0.0;
+            if (isControlHubNamed) {
+                if (preferredControlHubSensor == null
+                        || (validPositive && !Double.isFinite(preferredControlHubVoltage))) {
+                    preferredControlHubSensor = sensor;
+                    if (validPositive) {
+                        preferredControlHubVoltage = v;
+                    }
+                }
+                if (validPositive) {
+                    break;
+                }
+            } else if (validPositive && fallbackPositiveSensor == null) {
+                fallbackPositiveSensor = sensor;
+                fallbackPositiveVoltage = v;
+            }
+        }
+
+        if (preferredControlHubSensor != null && Double.isFinite(preferredControlHubVoltage)) {
+            primaryVoltageSensor = preferredControlHubSensor;
+            latestBatteryVoltage = preferredControlHubVoltage;
+            lastVoltagePollNs = System.nanoTime();
+        } else if (fallbackPositiveSensor != null) {
+            primaryVoltageSensor = fallbackPositiveSensor;
+            latestBatteryVoltage = fallbackPositiveVoltage;
+            lastVoltagePollNs = System.nanoTime();
+        } else if (preferredControlHubSensor != null) {
+            primaryVoltageSensor = preferredControlHubSensor;
+        } else {
+            primaryVoltageSensor = firstNonNullSensor;
         }
     }
 
+    private static boolean isControlHubVoltageSensor(HardwareMap hardwareMap, VoltageSensor sensor) {
+        if (hardwareMap == null || sensor == null) {
+            return false;
+        }
+        try {
+            Set<String> names = hardwareMap.getNamesOf(sensor);
+            if (names != null) {
+                for (String name : names) {
+                    if (name != null && name.toLowerCase(Locale.ROOT).contains("control hub")) {
+                        return true;
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
+    }
+
     /**
-     * Stage-1 scheduler callback: clears the Control Hub bulk cache every tick, reads battery
-     * voltage \(V_{\text{batt}}\) from the bulk packet, and clears the RS-485 Expansion Hub
-     * cache only if {@link #markExpansionReadNeeded()} was requested.
+     * Stage-1 scheduler callback: clears the Control Hub bulk cache every tick, polls battery
+     * voltage \(V_{\text{batt}}\) at a throttled {@code 10 Hz} ({@code 100 ms}) rate, and clears
+     * the RS-485 Expansion Hub cache only if {@link #markExpansionReadNeeded()} was requested.
      *
      * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
      */
@@ -144,6 +210,9 @@ public final class LynxHubManager {
         }
     }
 
+    /**
+     * Forces an immediate battery voltage read on the next or current call, bypassing the 100 ms poll throttle.
+     */
     public void forceVoltageRead() {
         lastVoltagePollNs = 0L;
         if (primaryVoltageSensor != null) {
@@ -155,6 +224,11 @@ public final class LynxHubManager {
         }
     }
 
+    /**
+     * Configures the minimum interval in milliseconds between hardware battery voltage sensor reads.
+     *
+     * @param ms poll interval in milliseconds ({@code >= 0})
+     */
     public void setVoltagePollIntervalMs(int ms) {
         this.voltagePollIntervalNs = Math.max(0L, (long) ms * 1_000_000L);
     }
