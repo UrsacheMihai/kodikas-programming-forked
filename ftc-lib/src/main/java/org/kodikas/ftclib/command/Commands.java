@@ -151,8 +151,11 @@ public final class Commands {
         @Override
         public void init() {
             currentIndex = 0;
-            if (steps.length > 0 && steps[0] != null) {
-                steps[0].init();
+            while (currentIndex < steps.length && steps[currentIndex] == null) {
+                currentIndex++;
+            }
+            if (currentIndex < steps.length && steps[currentIndex] != null) {
+                steps[currentIndex].init();
             }
         }
 
@@ -167,6 +170,9 @@ public final class Commands {
                 if (current.isFinished()) {
                     current.end(false);
                     currentIndex++;
+                    while (currentIndex < steps.length && steps[currentIndex] == null) {
+                        currentIndex++;
+                    }
                     if (currentIndex < steps.length && steps[currentIndex] != null) {
                         steps[currentIndex].init();
                     }
