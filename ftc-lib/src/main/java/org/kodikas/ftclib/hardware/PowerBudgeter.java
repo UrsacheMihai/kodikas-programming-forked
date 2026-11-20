@@ -12,9 +12,9 @@ import org.kodikas.ftclib.math.MathUtil;
  *       exact voltage feedforward compensation \(k_V = 12.0\text{ V} / \max(V_{\text{batt}}, 9.0\text{ V})\)
  *       to keep projectile launch velocity invariant under battery droop.</li>
  *   <li>{@link PriorityTier#DRIVETRAIN}: Mecanum drive motors operate at full authority when
- *       \(V_{\text{batt}} \ge 8.2\text{ V}\) and smoothly scale down + slew-limit during transient voltage sag.</li>
+ *       \(V_{\text{batt}} \ge 10.6\text{ V}\) and smoothly scale down + slew-limit during transient voltage sag.</li>
  *   <li>{@link PriorityTier#AUXILIARY}: High-current intake/transfer motors are shed first when
- *       \(V_{\text{batt}} < 7.6\text{ V}\) and restored with hysteresis once \(V_{\text{batt}} \ge 7.9\text{ V}\).</li>
+ *       \(V_{\text{batt}} < 9.6\text{ V}\) and restored with hysteresis once \(V_{\text{batt}} \ge 10.2\text{ V}\).</li>
  * </ol>
  *
  * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
@@ -25,9 +25,9 @@ public final class PowerBudgeter {
     public enum PriorityTier {
         /** Tier 1: Shooter ballistics (12.0 V / V_batt voltage lock, never shed). */
         CRITICAL_BALLISTICS,
-        /** Tier 2: Mecanum drivetrain (attenuated below 8.2 V, preserved under load shed). */
+        /** Tier 2: Mecanum drivetrain (attenuated below 10.6 V, preserved under load shed). */
         DRIVETRAIN,
-        /** Tier 3: Intake and transfer conveyors (shed below 7.6 V, recovered at 7.9 V). */
+        /** Tier 3: Intake and transfer conveyors (shed below 9.6 V, recovered at 10.2 V). */
         AUXILIARY
     }
 
@@ -38,18 +38,18 @@ public final class PowerBudgeter {
     public static final double MIN_COMPENSATION_VOLTAGE = 9.0;
 
     /** Battery voltage threshold (volts) below which Tier-2/3 gain clamping begins. */
-    public static final double VOLTAGE_CLAMP_THRESHOLD = 8.2;
+    public static final double VOLTAGE_CLAMP_THRESHOLD = 10.6;
 
     /** Battery voltage threshold (volts) at which Tier-3 load shedding trips. */
-    public static final double LOAD_SHED_THRESHOLD = 7.6;
+    public static final double LOAD_SHED_THRESHOLD = 9.6;
 
     /** Hysteresis recovery voltage (volts) required to clear Tier-3 load shedding. */
-    public static final double RECOVERY_VOLTAGE = 7.9;
+    public static final double RECOVERY_VOLTAGE = 10.2;
 
     /** Default maximum power slew rate (normalized power units per second) under normal voltage. */
     public static final double DEFAULT_MAX_SLEW_PER_SEC = 5.0;
 
-    /** Reduced maximum power slew rate (1/s) applied to Tier-2/3 motors when V_batt < 8.2 V. */
+    /** Reduced maximum power slew rate (1/s) applied to Tier-2/3 motors when V_batt < 10.6 V. */
     public static final double DROOP_MAX_SLEW_PER_SEC = 2.2;
 
     /** Minimum drivetrain power scale preserved during deep brownout load shedding. */
@@ -106,7 +106,7 @@ public final class PowerBudgeter {
                 : NOMINAL_VOLTAGE;
         this.currentBatteryVoltage = vBatt;
 
-        // Schmitt-trigger brownout hysteresis: shed < 7.6 V, recover >= 7.9 V
+        // Schmitt-trigger brownout hysteresis: shed < 9.6 V, recover >= 10.2 V
         if (!loadShedActive && vBatt < LOAD_SHED_THRESHOLD) {
             loadShedActive = true;
         } else if (loadShedActive && vBatt >= RECOVERY_VOLTAGE) {
@@ -141,7 +141,7 @@ public final class PowerBudgeter {
      * @param requestedPower        target normalized power in {@code [-1.0, 1.0]}
      * @param previousAppliedPower  power applied on the previous tick
      * @param dtSeconds             loop delta time in seconds
-     * @param nominalMaxSlewPerSec  configured maximum slew rate (1/s), or {@code <= 0} for unlimited slew when \(V_{\text{batt}} \ge 8.2\text{ V}\)
+     * @param nominalMaxSlewPerSec  configured maximum slew rate (1/s), or {@code <= 0} for unlimited slew when \(V_{\text{batt}} \ge 10.6\text{ V}\)
      * @return budgeted normalized motor power in {@code [-1.0, 1.0]}
      */
     public double computeBudgetedPower(
@@ -156,7 +156,6 @@ public final class PowerBudgeter {
 
         if (tier == PriorityTier.CRITICAL_BALLISTICS) {
             scaledTarget = MathUtil.clamp(clampedReq * voltageCompensationScale, -1.0, 1.0);
-            return scaledTarget;
         } else if (tier == PriorityTier.DRIVETRAIN) {
             scaledTarget = MathUtil.clamp(clampedReq * drivetrainScale, -1.0, 1.0);
         } else {
@@ -169,7 +168,7 @@ public final class PowerBudgeter {
         }
 
         double effectiveSlewRate = nominalMaxSlewPerSec;
-        if (currentBatteryVoltage < VOLTAGE_CLAMP_THRESHOLD) {
+        if (tier != PriorityTier.CRITICAL_BALLISTICS && currentBatteryVoltage < VOLTAGE_CLAMP_THRESHOLD) {
             effectiveSlewRate = (effectiveSlewRate > 0.0)
                     ? Math.min(effectiveSlewRate, DROOP_MAX_SLEW_PER_SEC)
                     : DROOP_MAX_SLEW_PER_SEC;

@@ -319,18 +319,25 @@ public class ZeroAllocationAuditTest {
                         PowerBudgeter.PriorityTier.CRITICAL_BALLISTICS, 0.80, 0.80, 0.01, 0.0),
                 1.0e-6);
 
-        // Drop below 7.6 V (to 7.4 V): trips load shed, AUXILIARY shed to 0.0, CRITICAL capped at 12.0 / 9.0 = 1.3333x
-        budgeter.update(7.4);
+        // Verify CRITICAL_BALLISTICS slew limiting when nominalMaxSlewPerSec > 0
+        assertEquals(
+                0.85,
+                budgeter.computeBudgetedPower(
+                        PowerBudgeter.PriorityTier.CRITICAL_BALLISTICS, 0.80, 0.80, 0.01, 5.0),
+                1.0e-6);
+
+        // Drop below 9.6 V (to 9.4 V): trips load shed, AUXILIARY shed to 0.0, CRITICAL compensated by 12.0 / 9.4
+        budgeter.update(9.4);
         assertTrue(budgeter.isLoadShedActive());
         assertEquals(0.0, budgeter.getAuxiliaryScale(), 1.0e-6);
-        assertEquals(12.0 / 9.0, budgeter.getVoltageCompensationScale(), 1.0e-6);
+        assertEquals(12.0 / 9.4, budgeter.getVoltageCompensationScale(), 1.0e-6);
 
-        // Rise to 7.75 V (< 7.9 V recovery voltage): hysteresis keeps load shed active!
-        budgeter.update(7.75);
+        // Rise to 9.95 V (< 10.2 V recovery voltage): hysteresis keeps load shed active!
+        budgeter.update(9.95);
         assertTrue(budgeter.isLoadShedActive());
 
-        // Rise to 7.95 V (>= 7.9 V recovery voltage): load shed clears!
-        budgeter.update(7.95);
+        // Rise to 10.25 V (>= 10.2 V recovery voltage): load shed clears!
+        budgeter.update(10.25);
         assertFalse(budgeter.isLoadShedActive());
         assertTrue(budgeter.getAuxiliaryScale() > 0.50);
     }
