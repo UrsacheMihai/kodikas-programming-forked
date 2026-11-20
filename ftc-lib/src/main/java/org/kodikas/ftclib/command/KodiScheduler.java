@@ -165,11 +165,19 @@ public final class KodiScheduler {
 
         int reqMask = command.requirementsMask();
 
-        // Check if this exact command instance is already active
+        // Check if this exact command instance is already active and whether a slot is or will become available
+        boolean hasFreeOrPreemptableSlot = false;
         for (int i = 0; i < MAX_ACTIVE_COMMANDS; i++) {
-            if (activeCommands[i] == command) {
+            Command existing = activeCommands[i];
+            if (existing == command) {
                 return;
             }
+            if (existing == null || (existing.requirementsMask() & reqMask) != 0) {
+                hasFreeOrPreemptableSlot = true;
+            }
+        }
+        if (!hasFreeOrPreemptableSlot) {
+            return;
         }
 
         // Preempt any active command with overlapping subsystem requirements
