@@ -23,6 +23,9 @@ public final class TelemetryCompact {
     private final long transmissionIntervalNs;
 
     private long lastUpdateTimestampNs = 0L;
+    private long virtualClockNs = 0L;
+    private boolean virtualClockActive = false;
+    private boolean clockAdvancedPendingBegin = false;
     private boolean windowOpenThisTick = false;
     private long transmittedPacketCount = 0L;
     private long skippedTickCount = 0L;
@@ -60,8 +63,45 @@ public final class TelemetryCompact {
      *
      * @return {@code true} if at least 100 ms have elapsed since the last telemetry transmission
      */
+    public void advanceClockSeconds(double dtSeconds) {
+        if (Double.isFinite(dtSeconds) && dtSeconds > 0.0) {
+            virtualClockActive = true;
+            if (lastUpdateTimestampNs == 0L && virtualClockNs == 0L) {
+                virtualClockNs = transmissionIntervalNs;
+            }
+            virtualClockNs += Math.max(1L, Math.round(dtSeconds * 1_000_000_000.0));
+            clockAdvancedPendingBegin = true;
+        }
+    }
+
+    public void useWallClock() {
+        if (virtualClockActive) {
+            virtualClockActive = false;
+            lastUpdateTimestampNs = 0L;
+            clockAdvancedPendingBegin = false;
+        }
+    }
+
+    public void resetWallClockWindow() {
+        if (!virtualClockActive) {
+            lastUpdateTimestampNs = 0L;
+        }
+    }
+
+    public boolean isVirtualClockActive() {
+        return virtualClockActive;
+    }
+
+    public boolean beginTick(double dtSeconds) {
+        if (Double.isFinite(dtSeconds) && dtSeconds > 0.0 && !clockAdvancedPendingBegin) {
+            advanceClockSeconds(dtSeconds);
+        }
+        return beginTick();
+    }
+
     public boolean beginTick() {
-        return beginTick(System.nanoTime());
+        clockAdvancedPendingBegin = false;
+        return virtualClockActive ? beginTick(virtualClockNs) : beginTick(System.nanoTime());
     }
 
     /**
@@ -71,6 +111,7 @@ public final class TelemetryCompact {
      * @return {@code true} if a telemetry transmission is due on this tick
      */
     public boolean beginTick(long nowNs) {
+        clockAdvancedPendingBegin = false;
         if (lastUpdateTimestampNs == 0L || (nowNs - lastUpdateTimestampNs) >= transmissionIntervalNs) {
             windowOpenThisTick = true;
             lastUpdateTimestampNs = nowNs;

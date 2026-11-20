@@ -27,6 +27,8 @@ public abstract class KodiOpMode extends LinearOpMode {
      */
     protected TelemetryCompact telemetryCompact;
 
+    private boolean steppingWallClock = false;
+
     private final org.kodikas.ftclib.command.KodiOpMode engine =
             new org.kodikas.ftclib.command.KodiOpMode() {
                 @Override
@@ -123,11 +125,29 @@ public abstract class KodiOpMode extends LinearOpMode {
     }
 
     /**
+     * Executes one pre-start initialization loop iteration using {@link System#nanoTime()} wall-clock
+     * telemetry gating, initializing first if needed.
+     */
+    public final void stepInitLoopWallClock() {
+        if (!engine.isInitialized()) {
+            initialize();
+        }
+        if (telemetryCompact != null) {
+            telemetryCompact.useWallClock();
+        }
+        engine.tickInitLoop();
+    }
+
+    /**
      * Executes one pre-start initialization loop iteration, initializing first if needed.
      */
     public final void tickInitLoop() {
         if (!engine.isInitialized()) {
             initialize();
+        }
+        if (telemetryCompact != null) {
+            telemetryCompact.advanceClockSeconds(
+                    org.kodikas.ftclib.command.KodiOpMode.DEFAULT_NOMINAL_DT_SECONDS);
         }
         engine.tickInitLoop();
     }
@@ -139,6 +159,9 @@ public abstract class KodiOpMode extends LinearOpMode {
         if (!engine.isInitialized()) {
             initialize();
         }
+        if (telemetryCompact != null) {
+            telemetryCompact.resetWallClockWindow();
+        }
         engine.startMatch();
     }
 
@@ -149,7 +172,15 @@ public abstract class KodiOpMode extends LinearOpMode {
      * @return clamped delta time in seconds for this tick
      */
     public final double stepNanoTimeLoop() {
-        return engine.stepNanoTimeLoop();
+        steppingWallClock = true;
+        if (telemetryCompact != null) {
+            telemetryCompact.useWallClock();
+        }
+        try {
+            return engine.stepNanoTimeLoop();
+        } finally {
+            steppingWallClock = false;
+        }
     }
 
     /**
@@ -158,6 +189,9 @@ public abstract class KodiOpMode extends LinearOpMode {
      * @param dtSeconds elapsed time since previous tick in seconds
      */
     public final void tickLoop(double dtSeconds) {
+        if (!steppingWallClock && telemetryCompact != null) {
+            telemetryCompact.advanceClockSeconds(dtSeconds);
+        }
         engine.tickLoop(dtSeconds);
     }
 
