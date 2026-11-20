@@ -49,7 +49,7 @@ public final class PowerBudgeter {
     /** Default maximum power slew rate (normalized power units per second) under normal voltage. */
     public static final double DEFAULT_MAX_SLEW_PER_SEC = 5.0;
 
-    /** Reduced maximum power slew rate (1/s) applied to Tier-2/3 motors when V_batt < 10.6 V. */
+    /** Reduced maximum power slew rate (1/s) applied to Tier-2/3 motors when V_batt < VOLTAGE_CLAMP_THRESHOLD. */
     public static final double DROOP_MAX_SLEW_PER_SEC = 2.2;
 
     /** Minimum drivetrain power scale preserved during deep brownout load shedding. */
@@ -57,6 +57,10 @@ public final class PowerBudgeter {
 
     /** Minimum auxiliary power scale during load shedding. */
     public static final double AUXILIARY_SHED_SCALE = 0.0;
+
+    private double voltageClampThreshold = VOLTAGE_CLAMP_THRESHOLD;
+    private double loadShedThreshold = LOAD_SHED_THRESHOLD;
+    private double recoveryVoltage = RECOVERY_VOLTAGE;
 
     private double currentBatteryVoltage = NOMINAL_VOLTAGE;
     private double voltageCompensationScale = 1.0;
@@ -106,10 +110,10 @@ public final class PowerBudgeter {
                 : NOMINAL_VOLTAGE;
         this.currentBatteryVoltage = vBatt;
 
-        // Schmitt-trigger brownout hysteresis: shed < 9.6 V, recover >= 10.2 V
-        if (!loadShedActive && vBatt < LOAD_SHED_THRESHOLD) {
+        // Schmitt-trigger brownout hysteresis: shed < loadShedThreshold, recover >= recoveryVoltage
+        if (!loadShedActive && vBatt < loadShedThreshold) {
             loadShedActive = true;
-        } else if (loadShedActive && vBatt >= RECOVERY_VOLTAGE) {
+        } else if (loadShedActive && vBatt >= recoveryVoltage) {
             loadShedActive = false;
         }
 
@@ -121,15 +125,56 @@ public final class PowerBudgeter {
         if (loadShedActive) {
             this.drivetrainScale = DRIVETRAIN_MIN_SHED_SCALE;
             this.auxiliaryScale = AUXILIARY_SHED_SCALE;
-        } else if (vBatt < VOLTAGE_CLAMP_THRESHOLD) {
-            double span = VOLTAGE_CLAMP_THRESHOLD - LOAD_SHED_THRESHOLD;
-            double ratio = MathUtil.clamp((vBatt - LOAD_SHED_THRESHOLD) / span, 0.0, 1.0);
+        } else if (vBatt < voltageClampThreshold) {
+            double span = Math.max(1.0e-3, voltageClampThreshold - loadShedThreshold);
+            double ratio = MathUtil.clamp((vBatt - loadShedThreshold) / span, 0.0, 1.0);
             this.drivetrainScale = DRIVETRAIN_MIN_SHED_SCALE + (1.0 - DRIVETRAIN_MIN_SHED_SCALE) * ratio;
             this.auxiliaryScale = 0.35 + 0.65 * ratio;
         } else {
             this.drivetrainScale = 1.0;
             this.auxiliaryScale = 1.0;
         }
+    }
+
+    /**
+     * Customizes the voltage clamp, load shed, and hysteresis recovery voltage thresholds in volts.
+     *
+     * @param clampThresholdVolts    voltage below which Tier-2/3 scaling begins
+     * @param loadShedThresholdVolts voltage below which Tier-3 load shedding trips
+     * @param recoveryVoltageVolts   voltage at or above which Tier-3 load shedding clears
+     */
+    public void setThresholds(
+            double clampThresholdVolts,
+            double loadShedThresholdVolts,
+            double recoveryVoltageVolts) {
+        if (Double.isFinite(clampThresholdVolts)
+                && Double.isFinite(loadShedThresholdVolts)
+                && Double.isFinite(recoveryVoltageVolts)
+                && loadShedThresholdVolts > 0.0
+                && recoveryVoltageVolts >= loadShedThresholdVolts
+                && clampThresholdVolts >= recoveryVoltageVolts) {
+            this.voltageClampThreshold = clampThresholdVolts;
+            this.loadShedThreshold = loadShedThresholdVolts;
+            this.recoveryVoltage = recoveryVoltageVolts;
+            update(this.currentBatteryVoltage);
+        }
+    }
+
+    /**
+     * Alias for {@link #computeBudgetedPower(PriorityTier, double, double, double, double)}.
+     */
+    public double scaleAndSlew(
+            PriorityTier tier,
+            double requestedPower,
+            double previousAppliedPower,
+            double dtSeconds,
+            double nominalMaxSlewPerSec) {
+        return computeBudgetedPower(
+                tier,
+                requestedPower,
+                previousAppliedPower,
+                dtSeconds,
+                nominalMaxSlewPerSec);
     }
 
     /**
@@ -168,7 +213,7 @@ public final class PowerBudgeter {
         }
 
         double effectiveSlewRate = nominalMaxSlewPerSec;
-        if (tier != PriorityTier.CRITICAL_BALLISTICS && currentBatteryVoltage < VOLTAGE_CLAMP_THRESHOLD) {
+        if (tier != PriorityTier.CRITICAL_BALLISTICS && currentBatteryVoltage < voltageClampThreshold) {
             effectiveSlewRate = (effectiveSlewRate > 0.0)
                     ? Math.min(effectiveSlewRate, DROOP_MAX_SLEW_PER_SEC)
                     : DROOP_MAX_SLEW_PER_SEC;

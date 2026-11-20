@@ -34,7 +34,7 @@ public final class CachedMotor {
 
     /**
      * Constructs a cached motor wrapper with default unlimited nominal slew rate (slew-limited
-     * automatically during battery droop below 8.2 V).
+     * automatically during battery droop below {@link PowerBudgeter#VOLTAGE_CLAMP_THRESHOLD} = 10.6 V).
      *
      * @param motor         underlying FTC {@link DcMotorEx} (may be {@code null} in pure-JVM tests)
      * @param priorityTier  power budgeter priority tier
@@ -84,6 +84,9 @@ public final class CachedMotor {
             motor.setDirection(direction);
         }
         if (runMode != null) {
+            if (runMode == DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
+                motor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+            }
             motor.setMode(runMode);
         }
         if (zeroPowerBehavior != null) {
