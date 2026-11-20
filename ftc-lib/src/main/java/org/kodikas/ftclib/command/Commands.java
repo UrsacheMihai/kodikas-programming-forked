@@ -161,24 +161,27 @@ public final class Commands {
 
         @Override
         public void execute(double dtSeconds) {
+            while (currentIndex < steps.length && steps[currentIndex] == null) {
+                currentIndex++;
+                if (currentIndex < steps.length && steps[currentIndex] != null) {
+                    steps[currentIndex].init();
+                    break;
+                }
+            }
             if (currentIndex >= steps.length) {
                 return;
             }
             Command current = steps[currentIndex];
-            if (current != null) {
-                current.execute(dtSeconds);
-                if (current.isFinished()) {
-                    current.end(false);
-                    currentIndex++;
-                    while (currentIndex < steps.length && steps[currentIndex] == null) {
-                        currentIndex++;
-                    }
-                    if (currentIndex < steps.length && steps[currentIndex] != null) {
-                        steps[currentIndex].init();
-                    }
-                }
-            } else {
+            current.execute(dtSeconds);
+            if (current.isFinished()) {
+                current.end(false);
                 currentIndex++;
+                while (currentIndex < steps.length && steps[currentIndex] == null) {
+                    currentIndex++;
+                }
+                if (currentIndex < steps.length && steps[currentIndex] != null) {
+                    steps[currentIndex].init();
+                }
             }
         }
 
