@@ -40,7 +40,7 @@ public final class CachedServo {
     private double maxLimitNormalized;
     private boolean reversed;
     private double neutralTrimOffsetPwm = 0.0;
-
+    private double writeDeadband = WRITE_DEADBAND;
 
     private double softStartSlewPerSec = DEFAULT_SOFT_START_SLEW_PER_SEC;
     private boolean softStartActive = false;
@@ -312,7 +312,20 @@ public final class CachedServo {
      *
      * @param deadband minimum normalized position change required to issue a hardware servo write
      */
+    public void setWriteDeadband(double deadband) {
+        if (Double.isFinite(deadband)) {
+            this.writeDeadband = MathUtil.clamp(deadband, 0.0, MAX_WRITE_DEADBAND);
+        }
+    }
 
+    /**
+     * Returns the active normalized PWM write deduplication deadband.
+     *
+     * @return write deduplication deadband in {@code [0.0, 0.10]}
+     */
+    public double getWriteDeadband() {
+        return writeDeadband;
+    }
 
     /**
      * Flushes the clamped servo position to hardware if the change from {@link #getLastWrittenPosition()}
@@ -350,7 +363,7 @@ public final class CachedServo {
         }
         double desiredWrite = softStartActive ? softStartCurrentPosition : lastClampedPosition;
         boolean firstWrite = Double.isNaN(lastWrittenPosition);
-        if (firstWrite || Math.abs(desiredWrite - lastWrittenPosition) >= WRITE_DEADBAND) {
+        if (firstWrite || Math.abs(desiredWrite - lastWrittenPosition) >= writeDeadband) {
             lastWrittenPosition = desiredWrite;
             lastMoveTimestampNs = nowNs;
             if (servo != null) {

@@ -6,6 +6,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -341,4 +342,165 @@ public class ZeroAllocationAuditTest {
         assertFalse(budgeter.isLoadShedActive());
         assertTrue(budgeter.getAuxiliaryScale() > 0.50);
     }
+
+    @Test
+    public void testCachedServoNeutralTrimClampingAndSoftStartEngagementSlew() {
+        CachedServo servo = new CachedServo(null, 0.05, 0.95, false, 0.04);
+        assertEquals(0.04, servo.getNeutralTrimOffsetPwm(), 1.0e-6);
+        assertEquals(0.54, servo.getLastClampedPosition(), 1.0e-6);
+
+        // Trim offset clamps to [-0.25, +0.25] and ignores non-finite values
+        servo.setNeutralTrimOffsetPwm(0.60);
+        assertEquals(CachedServo.MAX_NEUTRAL_TRIM_OFFSET_PWM, servo.getNeutralTrimOffsetPwm(), 1.0e-6);
+        servo.setNeutralTrimOffsetPwm(-0.80);
+        assertEquals(-CachedServo.MAX_NEUTRAL_TRIM_OFFSET_PWM, servo.getNeutralTrimOffsetPwm(), 1.0e-6);
+        servo.setNeutralTrimOffsetPwm(Double.NaN);
+        assertEquals(-CachedServo.MAX_NEUTRAL_TRIM_OFFSET_PWM, servo.getNeutralTrimOffsetPwm(), 1.0e-6);
+
+        // Adjust trim and verify endpoint clamp preservation [0.05, 0.95]
+        servo.setNeutralTrimOffsetPwm(0.10);
+        servo.adjustNeutralTrimOffsetPwm(0.05);
+        assertEquals(0.15, servo.getNeutralTrimOffsetPwm(), 1.0e-6);
+        servo.setTargetPosition(0.90);
+        assertEquals(0.95, servo.getLastClampedPosition(), 1.0e-6);
+        servo.setTargetPosition(0.0);
+        servo.setNeutralTrimOffsetPwm(-0.15);
+        assertEquals(0.05, servo.getLastClampedPosition(), 1.0e-6);
+
+        // Verify setEndpointLimits and setReversed immediately recompute lastClampedPosition
+        servo.setNeutralTrimOffsetPwm(0.0);
+        servo.setTargetPosition(0.20);
+        servo.setEndpointLimits(0.40, 0.75);
+        assertEquals(0.40, servo.getLastClampedPosition(), 1.0e-6);
+        servo.setReversed(true);
+        assertEquals(0.75, servo.getLastClampedPosition(), 1.0e-6);
+        servo.setReversed(false);
+        servo.setEndpointLimits(0.05, 0.95);
+
+        // No-arg beginSoftStart() starts from lastClampedPosition (never snapping toward 0.50!)
+        assertFalse(servo.isFlushedOnce());
+        servo.setTargetPosition(0.715);
+        servo.beginSoftStart();
+        assertFalse(servo.isSoftStartActive());
+        assertEquals(0.715, servo.getSoftStartCurrentPosition(), 1.0e-6);
+
+        // 1-arg beginSoftStart(assumedInitialPos) slews from distinct initial position
+        servo.beginSoftStart(0.50);
+        assertTrue(servo.isSoftStartActive());
+
+        // Soft-start engagement slew ramp from 0.50 to 0.80 at 1.50 PWM/s with dt = 0.10 s
+        servo.setNeutralTrimOffsetPwm(0.0);
+        servo.setTargetPosition(0.80);
+        servo.beginSoftStart(0.50, 1.50);
+        assertTrue(servo.isSoftStartActive());
+        assertEquals(0.50, servo.getSoftStartCurrentPosition(), 1.0e-6);
+
+        assertTrue(servo.flush(100_000_000L, 0.10));
+        assertTrue(servo.isFlushedOnce());
+        assertTrue(servo.isSoftStartActive());
+        assertEquals(0.65, servo.getLastWrittenPosition(), 1.0e-6);
+
+        assertTrue(servo.flush(200_000_000L, 0.10));
+        assertFalse(servo.isSoftStartActive());
+        assertEquals(0.80, servo.getLastWrittenPosition(), 1.0e-6);
+    }
+
+    @Test
+    public void testCachedServoConfigurableWriteDeadbandAndCachedMotorResetOnConfigure() {
+        CachedServo turretServo = new CachedServo(null, 0.0, 1.0, false);
+        assertEquals(CachedServo.WRITE_DEADBAND, turretServo.getWriteDeadband(), 1.0e-9);
+
+        // Verify [0.0, 0.10] clamping and non-finite guard
+        turretServo.setWriteDeadband(-0.02);
+        assertEquals(0.0, turretServo.getWriteDeadband(), 1.0e-9);
+        turretServo.setWriteDeadband(0.45);
+        assertEquals(0.10, turretServo.getWriteDeadband(), 1.0e-9);
+        turretServo.setWriteDeadband(Double.NaN);
+        assertEquals(0.10, turretServo.getWriteDeadband(), 1.0e-9);
+
+        // Configure 0.003 PWM deadband (6 us = 0.38 deg on 2.75:1 geared 350 deg servo)
+        turretServo.setWriteDeadband(0.003);
+        assertEquals(0.003, turretServo.getWriteDeadband(), 1.0e-9);
+
+        turretServo.setTargetPosition(0.500);
+        assertTrue(turretServo.flush(1_000_000L));
+        assertEquals(1L, turretServo.getHardwareWriteCount());
+        assertEquals(0.500, turretServo.getLastWrittenPosition(), 1.0e-9);
+
+        // Micro-writes strictly < 0.003 must be suppressed
+        double[] microTargets = new double[] {0.5010, 0.5025, 0.4972, 0.5029};
+        for (int i = 0; i < microTargets.length; i++) {
+            turretServo.setTargetPosition(microTargets[i]);
+            assertFalse("Expected micro-step " + microTargets[i] + " to be deduplicated",
+                    turretServo.flush(2_000_000L + i * 4_000_000L));
+        }
+        assertEquals(1L, turretServo.getHardwareWriteCount());
+        assertEquals(4L, turretServo.getDeadbandSkipCount());
+        assertEquals(0.500, turretServo.getLastWrittenPosition(), 1.0e-9);
+
+        // Step >= 0.003 flushes cleanly
+        turretServo.setTargetPosition(0.5031);
+        assertTrue(turretServo.flush(30_000_000L));
+        assertEquals(2L, turretServo.getHardwareWriteCount());
+        assertEquals(0.5031, turretServo.getLastWrittenPosition(), 1.0e-9);
+
+        turretServo.setTargetPosition(0.4999);
+        assertTrue(turretServo.flush(40_000_000L));
+        assertEquals(3L, turretServo.getHardwareWriteCount());
+        assertEquals(0.4999, turretServo.getLastWrittenPosition(), 1.0e-9);
+
+        // Verify CachedMotor.configure issues STOP_AND_RESET_ENCODER before RUN_WITHOUT_ENCODER
+        final List<com.qualcomm.robotcore.hardware.DcMotor.RunMode> recordedModes =
+                new ArrayList<com.qualcomm.robotcore.hardware.DcMotor.RunMode>();
+        com.qualcomm.robotcore.hardware.DcMotorEx mockMotor =
+                (com.qualcomm.robotcore.hardware.DcMotorEx) java.lang.reflect.Proxy.newProxyInstance(
+                        com.qualcomm.robotcore.hardware.DcMotorEx.class.getClassLoader(),
+                        new Class<?>[] {com.qualcomm.robotcore.hardware.DcMotorEx.class},
+                        new java.lang.reflect.InvocationHandler() {
+                            @Override
+                            public Object invoke(Object proxy, Method method, Object[] args) {
+                                if ("setMode".equals(method.getName()) && args != null && args.length == 1) {
+                                    recordedModes.add((com.qualcomm.robotcore.hardware.DcMotor.RunMode) args[0]);
+                                }
+                                Class<?> ret = method.getReturnType();
+                                if (ret == boolean.class) {
+                                    return Boolean.FALSE;
+                                }
+                                if (ret == int.class) {
+                                    return Integer.valueOf(0);
+                                }
+                                if (ret == double.class) {
+                                    return Double.valueOf(0.0);
+                                }
+                                return null;
+                            }
+                        });
+
+        CachedMotor cachedMotor = new CachedMotor(
+                mockMotor,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
+                new PowerBudgeter(true));
+        cachedMotor.configure(
+                com.qualcomm.robotcore.hardware.DcMotorSimple.Direction.FORWARD,
+                com.qualcomm.robotcore.hardware.DcMotor.RunMode.RUN_WITHOUT_ENCODER,
+                com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE);
+        assertEquals(2, recordedModes.size());
+        assertEquals(
+                com.qualcomm.robotcore.hardware.DcMotor.RunMode.STOP_AND_RESET_ENCODER,
+                recordedModes.get(0));
+        assertEquals(
+                com.qualcomm.robotcore.hardware.DcMotor.RunMode.RUN_WITHOUT_ENCODER,
+                recordedModes.get(1));
+
+        recordedModes.clear();
+        cachedMotor.configure(
+                com.qualcomm.robotcore.hardware.DcMotorSimple.Direction.REVERSE,
+                com.qualcomm.robotcore.hardware.DcMotor.RunMode.RUN_USING_ENCODER,
+                com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.FLOAT);
+        assertEquals(1, recordedModes.size());
+        assertEquals(
+                com.qualcomm.robotcore.hardware.DcMotor.RunMode.RUN_USING_ENCODER,
+                recordedModes.get(0));
+    }
+
 }
