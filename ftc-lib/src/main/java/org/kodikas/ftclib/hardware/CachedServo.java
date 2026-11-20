@@ -47,7 +47,7 @@ public final class CachedServo {
     private double softStartCurrentPosition = 0.50;
 
     private double targetPosition = 0.50;
-
+    private boolean lastTargetWasScaled = false;
     private double lastClampedPosition = 0.50;
     private double lastWrittenPosition = Double.NaN;
     private long lastMoveTimestampNs = 0L;
@@ -97,6 +97,7 @@ public final class CachedServo {
         this.servo = servo;
         this.reversed = reversed;
         this.targetPosition = 0.50;
+        this.lastTargetWasScaled = false;
         setEndpointLimits(minLimitNormalized, maxLimitNormalized);
         setNeutralTrimOffsetPwm(neutralTrimOffsetPwm);
         this.softStartCurrentPosition = this.lastClampedPosition;
@@ -117,7 +118,9 @@ public final class CachedServo {
 
     private void recomputeClampedPosition() {
         double oriented = reversed ? (1.0 - targetPosition) : targetPosition;
-        double basePosition = oriented;
+        double basePosition = lastTargetWasScaled
+                ? (minLimitNormalized + oriented * (maxLimitNormalized - minLimitNormalized))
+                : oriented;
         this.lastClampedPosition = MathUtil.clamp(
                 basePosition + this.neutralTrimOffsetPwm,
                 minLimitNormalized,
@@ -191,6 +194,7 @@ public final class CachedServo {
         }
         double clampedLogical = MathUtil.clamp(logicalPosition, 0.0, 1.0);
         this.targetPosition = clampedLogical;
+        this.lastTargetWasScaled = false;
         recomputeClampedPosition();
     }
 
@@ -206,8 +210,8 @@ public final class CachedServo {
         }
         double f = MathUtil.clamp(unitFraction, 0.0, 1.0);
         this.targetPosition = f;
-        double oriented = reversed ? (1.0 - f) : f;
-        this.lastClampedPosition = MathUtil.clamp(minLimitNormalized + oriented * (maxLimitNormalized - minLimitNormalized) + neutralTrimOffsetPwm, minLimitNormalized, maxLimitNormalized);
+        this.lastTargetWasScaled = true;
+        recomputeClampedPosition();
     }
 
     /**
