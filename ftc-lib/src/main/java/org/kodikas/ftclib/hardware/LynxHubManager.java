@@ -28,6 +28,9 @@ public final class LynxHubManager {
     /** Nominal full battery voltage in volts used before the first hardware read. */
     public static final double DEFAULT_NOMINAL_VOLTAGE = 12.0;
 
+    /** Default monotonic battery voltage ADC poll interval in nanoseconds (100 ms = 10 Hz). */
+    public static final long DEFAULT_VOLTAGE_POLL_INTERVAL_NS = 100_000_000L;
+
     private static final int MAX_HUBS = 4;
 
     private final LynxModule[] allHubs = new LynxModule[MAX_HUBS];
@@ -44,6 +47,8 @@ public final class LynxHubManager {
     private boolean hasExternalServoPowerInjector = true;
 
     private double latestBatteryVoltage = DEFAULT_NOMINAL_VOLTAGE;
+    private long voltagePollIntervalNs = DEFAULT_VOLTAGE_POLL_INTERVAL_NS;
+    private long lastVoltagePollNs = 0L;
     private long controlHubClearCount = 0L;
     private long expansionHubClearCount = 0L;
     private long expansionHubSkipCount = 0L;
@@ -128,11 +133,30 @@ public final class LynxHubManager {
         }
 
         if (primaryVoltageSensor != null) {
+            long nowNs = System.nanoTime();
+            if (lastVoltagePollNs == 0L || (nowNs - lastVoltagePollNs) >= voltagePollIntervalNs) {
+                lastVoltagePollNs = nowNs;
+                double v = primaryVoltageSensor.getVoltage();
+                if (Double.isFinite(v) && v > 0.0) {
+                    latestBatteryVoltage = v;
+                }
+            }
+        }
+    }
+
+    public void forceVoltageRead() {
+        lastVoltagePollNs = 0L;
+        if (primaryVoltageSensor != null) {
             double v = primaryVoltageSensor.getVoltage();
             if (Double.isFinite(v) && v > 0.0) {
                 latestBatteryVoltage = v;
+                lastVoltagePollNs = System.nanoTime();
             }
         }
+    }
+
+    public void setVoltagePollIntervalMs(int ms) {
+        this.voltagePollIntervalNs = Math.max(0L, (long) ms * 1_000_000L);
     }
 
     /**
