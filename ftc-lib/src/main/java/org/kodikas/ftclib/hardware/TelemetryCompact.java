@@ -250,10 +250,10 @@ public final class TelemetryCompact {
             sb.append(neg ? "-OVR" : "OVR");
             return;
         }
-        if (neg) {
+        long scaled = Math.round(absVal * scale);
+        if (neg && scaled > 0L) {
             sb.append('-');
         }
-        long scaled = Math.round(absVal * scale);
         long intPart = scaled / scale;
         long fracPart = scaled - intPart * scale;
         appendUnsignedLong(sb, intPart);
@@ -291,6 +291,10 @@ public final class TelemetryCompact {
      */
     public void addData(String caption, Object value) {
         if (!windowOpenThisTick) {
+            return;
+        }
+        if (value instanceof Pose2d) {
+            addPose2d(caption, (Pose2d) value);
             return;
         }
         if (telemetry != null) {
@@ -383,7 +387,11 @@ public final class TelemetryCompact {
         if (!windowOpenThisTick) {
             return;
         }
-
+        int simpleDec = parseSimpleDecimals(format);
+        if (simpleDec >= 0) {
+            addDouble(caption, value, simpleDec);
+            return;
+        }
         if (telemetry != null) {
             telemetry.addData(caption, format, value);
         }
