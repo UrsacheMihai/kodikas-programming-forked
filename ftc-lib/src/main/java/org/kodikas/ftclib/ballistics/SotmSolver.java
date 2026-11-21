@@ -373,7 +373,7 @@ public final class SotmSolver {
         // Step 4: Field azimuth, geometric line-of-sight angular rate (unscaled pivot velocity), and servo phase-lag lead
         double psiField = Math.atan2(deltaY, deltaX);
         double denom = Math.max(distSq, 1.0e-6);
-        double losRate = (deltaX * (-launchVy) - deltaY * (-launchVx)) / denom;
+        double losRate = (deltaX * (-pivotVy) - deltaY * (-pivotVx)) / denom;
 
         double psiInst = MathUtil.wrapAngleRad(psiField - robotHeadingRad);
         double phaseLeadRad = (losRate - effOmega) * servoPhaseLagSec;
@@ -395,7 +395,7 @@ public final class SotmSolver {
             blindSpotTurnSign = 0.0;
         }
 
-        boolean shouldStow = (frontExtensionDeployed && !shootRequested) || (blindSpot && !shootRequested);
+        boolean shouldStow = frontExtensionDeployed || (blindSpot && !shootRequested);
         outSolution.phaseLeadRad = shouldStow ? 0.0 : phaseLeadRad;
         if (shouldStow) {
             outSolution.stowed = true;

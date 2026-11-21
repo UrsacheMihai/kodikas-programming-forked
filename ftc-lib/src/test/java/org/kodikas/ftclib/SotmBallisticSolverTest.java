@@ -26,13 +26,27 @@ public class SotmBallisticSolverTest {
 
         BallisticProfile profile = new BallisticProfile(distances, pitches, tofs, powers);
 
-        // Verify strict +/-5% [0.05, 0.95] software clamp on hood pitch knots and extreme distances
+        // Verify strict +/-5% [0.05, 0.95] default software clamp on hood pitch knots and extreme distances
         assertEquals(0.05, profile.evaluateHoodPitch(0.30), 1.0e-9);
         assertEquals(0.05, profile.evaluateHoodPitch(1.00), 1.0e-9);
         assertEquals(0.38, profile.evaluateHoodPitch(1.80), 1.0e-9);
         assertEquals(0.72, profile.evaluateHoodPitch(2.60), 1.0e-9);
         assertEquals(0.95, profile.evaluateHoodPitch(3.40), 1.0e-9);
         assertEquals(0.95, profile.evaluateHoodPitch(5.00), 1.0e-9);
+
+        // Verify setHoodSafetyClamps(0.02, 0.98) honors [0.02, 0.98] while clamping < 0.0 / > 1.0
+        profile.setHoodSafetyClamps(0.02, 0.98);
+        assertEquals(0.02, profile.getHoodMinClamp(), 1.0e-9);
+        assertEquals(0.98, profile.getHoodMaxClamp(), 1.0e-9);
+        assertEquals(0.02, profile.evaluateHoodPitch(0.30), 1.0e-9);
+        assertEquals(0.98, profile.evaluateHoodPitch(5.00), 1.0e-9);
+
+        profile.setHoodSafetyClamps(-0.25, 1.35);
+        assertEquals(0.0, profile.getHoodMinClamp(), 1.0e-9);
+        assertEquals(1.0, profile.getHoodMaxClamp(), 1.0e-9);
+
+        // Restore [0.05, 0.95] for the monotonicity sweep below
+        profile.setHoodSafetyClamps(0.05, 0.95);
 
         // Verify strict monotonicity across 200 fine distance samples
         double prevPitch = profile.evaluateHoodPitch(1.00);
@@ -140,8 +154,10 @@ public class SotmBallisticSolverTest {
         solver.setServoPhaseLagSec(0.035);
         solver.solve(pose, rotatingVel, target, 1, false, false, true, solWithLag);
 
-        // Turret must lead by -omega * tau_servo = -2.0 * 0.035 = -0.070 rad
-        assertEquals(-2.0 * 0.035, solWithLag.turretYawRad, 1.0e-6);
+        // turretYawRad & aimErrorRad track un-leaded psiInst (0.0 rad), while turretServoNormalized leads by -omega * tau_servo = -0.070 rad
+        assertEquals(0.0, solWithLag.turretYawRad, 1.0e-6);
+        assertEquals(0.0, solWithLag.aimErrorRad, 1.0e-6);
+        assertEquals(-2.0 * 0.035, solver.servoNormalizedToYawRad(solWithLag.turretServoNormalized), 1.0e-6);
     }
 
     @Test
@@ -193,11 +209,35 @@ public class SotmBallisticSolverTest {
         assertEquals(Math.toRadians(60.0), solution.turretYawRad, 1.0e-6);
         assertTrue(solution.headingAssistOmegaRadPerSec > 0.5);
 
-        // 6. Front plow deployed while shootRequested == false -> STOWED at 0.0 deg centerline
+        // 6. Front extension deployed -> unconditionally STOWED at 0.0 deg centerline even when shootRequested == true
         solver.solve(pose40, zeroVel, targetAhead, 1, true, true, false, solution);
         assertTrue(solution.stowed);
         assertEquals(0.0, solution.turretYawRad, 1.0e-9);
+        assertEquals(0.0, solution.phaseLeadRad, 1.0e-9);
         assertFalse(solution.isReadyToFire);
+
+        solver.solve(pose40, zeroVel, targetAhead, 1, true, true, true, solution);
+        assertTrue("Front extension deployed must stow turret even if shootRequested is true", solution.stowed);
+        assertEquals(0.0, solution.turretYawRad, 1.0e-9);
+        assertEquals(0.0, solution.phaseLeadRad, 1.0e-9);
+        assertFalse(solution.isReadyToFire);
+
+        // 7. Drag velocity inheritance (< 1.0) scales virtual target lead, while geometric losRate uses unscaled pivot velocity
+        solver.setDragVelocityInheritance(0.85);
+        assertEquals(0.85, solver.getDragVelocityInheritance(), 1.0e-9);
+        ChassisSpeeds lateralMove = ChassisSpeeds.of(0.0, 1.20, 0.0);
+        solver.solve(Pose2d.of(0.0, 0.0, 0.0), lateralMove, targetAhead, 1, false, false, true, solution);
+        assertEquals(-1.20 * 0.85 * solution.timeOfFlightSeconds, solution.virtualTargetY, 1.0e-5);
+        double dxVirt = solution.virtualTargetX;
+        double dyVirt = solution.virtualTargetY;
+        double distSqVirt = dxVirt * dxVirt + dyVirt * dyVirt;
+        double expectedUnscaledLosRate = (dxVirt * (-1.20)) / distSqVirt;
+        assertEquals(expectedUnscaledLosRate, solution.lineOfSightRateRadPerSec, 1.0e-6);
+
+        // 8. Linear close-range (< 0.90 m) time-of-flight scaling
+        double tofAt090 = profile.evaluateTimeOfFlight(0.90);
+        double tofAt045 = profile.evaluateTimeOfFlight(0.45);
+        assertEquals(0.5 * tofAt090, tofAt045, 1.0e-6);
     }
 
     @Test
@@ -227,4 +267,5 @@ public class SotmBallisticSolverTest {
         // 7. Stowing immediately clears latch
         assertFalse(solver.evaluateAimReadiness(Math.toRadians(0.20), true));
     }
+
 }
