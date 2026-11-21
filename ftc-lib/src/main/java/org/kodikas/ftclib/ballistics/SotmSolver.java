@@ -388,7 +388,12 @@ public final class SotmSolver {
         outSolution.flywheelPower = profile.computeTargetFlywheelPower(dist, gamePieceCount, intakeActive);
 
         double absPsiInst = Math.abs(psiInst);
-        boolean blindSpot = absPsiInst > blindSpotRad;
+        if (!blindSpotLatched) {
+            blindSpotLatched = absPsiInst > blindSpotEnterRad;
+        } else {
+            blindSpotLatched = absPsiInst >= blindSpotExitRad;
+        }
+        boolean blindSpot = blindSpotLatched;
         outSolution.inRearBlindSpot = blindSpot;
 
         if (!shootRequested || absPsiInst <= 0.50 * Math.PI) {
