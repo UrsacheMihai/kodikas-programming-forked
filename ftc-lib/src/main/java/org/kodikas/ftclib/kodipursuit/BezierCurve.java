@@ -73,6 +73,16 @@ public abstract class BezierCurve {
      */
     public void unitTangentInto(double t, Vec2d target) {
         deriv1Into(t, target);
+        if (target.normSq() <= MathUtil.EPSILON * MathUtil.EPSILON) {
+            deriv2Into(t, target);
+            if (t >= 1.0 - 1.0e-6) {
+                target.scaleInto(-1.0, target);
+            }
+            if (target.normSq() <= MathUtil.EPSILON * MathUtil.EPSILON) {
+                double perturbedT = MathUtil.clamp(t < 0.5 ? t + 1.0e-4 : t - 1.0e-4, 0.0, 1.0);
+                deriv1Into(perturbedT, target);
+            }
+        }
         target.normalizeInto(target);
     }
 

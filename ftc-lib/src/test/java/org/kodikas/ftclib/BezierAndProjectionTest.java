@@ -268,4 +268,39 @@ public class BezierAndProjectionTest {
         assertEquals(2.0, sol[1], 1e-12);
         assertEquals(3.0, sol[2], 1e-12);
     }
+
+    @Test
+    public void testCuspProjectionAccuracyAndHairpinLocalWindowContinuity() {
+        // 1. Symmetric cubic cusp at t = 0.50: B(0)=(0,0), P1=(1,1), P2=(0,1), P3=(1,0) -> B'(0.5) = (0, 0)
+        // Wait: for B(t) = (1-t)^3 P0 + 3(1-t)^2 t P1 + 3(1-t) t^2 P2 + t^3 P3,
+        // B'(0.5) = 0.75 * ((P1 - P0) + 2(P2 - P1) + (P3 - P2)) = 0.75 * (P3 - P0 + P2 - P1).
+        // Choosing P0=(0,1), P1=(1,0), P2=(0,0), P3=(1,1) gives P3 - P0 + P2 - P1 = (1,0) + (-1,0) = (0,0)!
+        CubicBezier cuspCurve = new CubicBezier(
+                Vec2d.of(0.0, 1.0),
+                Vec2d.of(1.0, 0.0),
+                Vec2d.of(0.0, 0.0),
+                Vec2d.of(1.0, 1.0));
+        ArcLengthTable cuspTable = new ArcLengthTable(cuspCurve, 128);
+        Vec2d cuspPos = new Vec2d();
+        cuspCurve.evalInto(0.50, cuspPos);
+
+        // Query right at the singular cusp tip (0.5, 0.25) and slightly below it (0.5, 0.20)
+        double tAtCusp = cuspTable.projectGlobal(cuspCurve, cuspPos);
+        assertEquals("Cusp tip projection must be accurate to < 1e-6", 0.50, tAtCusp, 1.0e-6);
+        double tBelowCusp = cuspTable.projectGlobal(cuspCurve, Vec2d.of(0.50, 0.20));
+        assertEquals("Exterior cusp projection must be accurate to < 1e-6", 0.50, tBelowCusp, 1.0e-6);
+
+        // 2. Self-crossing loop curve where t ≈ 0.15 and t ≈ 0.85 cross near the same region
+        CubicBezier loopCurve = new CubicBezier(
+                Vec2d.of(0.0, 0.0),
+                Vec2d.of(2.0, 1.5),
+                Vec2d.of(-1.0, 1.5),
+                Vec2d.of(1.0, 0.0));
+        ArcLengthTable loopTable = new ArcLengthTable(loopCurve, 128);
+        Vec2d posAt020 = new Vec2d();
+        loopCurve.evalInto(0.20, posAt020);
+        // Even if point is slightly closer to the returning branch, local window seeded at lastT = 0.18 stays on branch 1
+        double tLocal = loopTable.project(loopCurve, posAt020, 0.18);
+        assertEquals(0.20, tLocal, 1.0e-5);
+    }
 }

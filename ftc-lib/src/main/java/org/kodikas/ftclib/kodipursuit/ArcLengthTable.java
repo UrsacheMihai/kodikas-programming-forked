@@ -374,6 +374,7 @@ public final class ArcLengthTable {
 
     private double refineNewtonRaphson(BezierCurve curve, double qx, double qy, double seedT) {
         double t = MathUtil.clamp(seedT, 0.0, 1.0);
+        boolean nearSingular = false;
         for (int iter = 0; iter < NEWTON_ITERATIONS; iter++) {
             curve.evalInto(t, scratchPos);
             curve.deriv1Into(t, scratchD1);
@@ -388,29 +389,85 @@ public final class ArcLengthTable {
             double grad = rx * d1x + ry * d1y;
             double speedSq = d1x * d1x + d1y * d1y;
 
-            if (Math.abs(grad) <= 1e-12 || speedSq <= MathUtil.EPSILON) {
+            if (speedSq <= 1.0e-2) {
+                nearSingular = true;
+            }
+            if (speedSq <= 1.0e-8) {
+                t = refineGoldenSection(curve, qx, qy, t, currDistSq);
+                nearSingular = false;
+                break;
+            }
+            if (Math.abs(grad) <= 1e-12) {
                 break;
             }
 
             double hess = speedSq + rx * scratchD2.x + ry * scratchD2.y;
+            if (hess <= 0.1 * speedSq) {
+                nearSingular = true;
+            }
             double denom = (hess > 1e-4 * speedSq) ? hess : speedSq;
             double step = -grad / Math.max(denom, MathUtil.EPSILON);
 
             double alpha = 1.0;
             double acceptedT = t;
+            boolean improved = false;
             for (int ls = 0; ls < 4; ls++) {
                 double candT = MathUtil.clamp(t + alpha * step, 0.0, 1.0);
                 curve.evalInto(candT, scratchCand);
                 double candDistSq = distSq(scratchCand.x, scratchCand.y, qx, qy);
                 if (candDistSq <= currDistSq + 1e-14) {
                     acceptedT = candT;
+                    improved = true;
                     break;
                 }
                 alpha *= 0.5;
             }
+            if (!improved) {
+                nearSingular = true;
+            }
             t = acceptedT;
         }
+        if (nearSingular) {
+            curve.evalInto(t, scratchPos);
+            double currDistSq = distSq(scratchPos.x, scratchPos.y, qx, qy);
+            t = refineGoldenSection(curve, qx, qy, t, currDistSq);
+        }
         return t;
+    }
+
+    private double refineGoldenSection(BezierCurve curve, double qx, double qy, double centerT, double currDistSq) {
+        double halfSpan = 1.5 / intervals;
+        double a = Math.max(0.0, centerT - halfSpan);
+        double b = Math.min(1.0, centerT + halfSpan);
+        double c = b - INV_PHI * (b - a);
+        double d = a + INV_PHI * (b - a);
+        curve.evalInto(c, scratchCand);
+        double fc = distSq(scratchCand.x, scratchCand.y, qx, qy);
+        curve.evalInto(d, scratchCand);
+        double fd = distSq(scratchCand.x, scratchCand.y, qx, qy);
+        for (int gs = 0; gs < GOLDEN_SECTION_ITERATIONS; gs++) {
+            if (fc < fd) {
+                b = d;
+                d = c;
+                fd = fc;
+                c = b - INV_PHI * (b - a);
+                curve.evalInto(c, scratchCand);
+                fc = distSq(scratchCand.x, scratchCand.y, qx, qy);
+            } else {
+                a = c;
+                c = d;
+                fc = fd;
+                d = a + INV_PHI * (b - a);
+                curve.evalInto(d, scratchCand);
+                fd = distSq(scratchCand.x, scratchCand.y, qx, qy);
+            }
+        }
+        double mid = 0.5 * (a + b);
+        curve.evalInto(mid, scratchCand);
+        if (distSq(scratchCand.x, scratchCand.y, qx, qy) < currDistSq) {
+            return mid;
+        }
+        return centerT;
     }
 
     private static double distSq(double x1, double y1, double x2, double y2) {
