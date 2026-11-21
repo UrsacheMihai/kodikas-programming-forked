@@ -25,6 +25,12 @@ public final class ShotSolution {
     public double lineOfSightRateRadPerSec;
 
     /**
+     * Applied servo transit phase-lead angle in NWU radians:
+     * \((\dot{\psi}_{\text{los}} - \omega_{\text{eff}}) \tau_{\text{servo}}\), or {@code 0.0} when stowed.
+     */
+    public double phaseLeadRad;
+
+    /**
      * Commanded turret yaw relative to robot centerline in NWU radians (\(+ = \text{CCW}\)),
      * clamped to {@code [-softLimitRad, +softLimitRad]} or set to {@code 0.0} when stowed.
      */
@@ -60,7 +66,7 @@ public final class ShotSolution {
     /** True when the target lies in the rear blind spot (\(|\psi_{\text{rel}}| > 70.0^\circ\)). */
     public boolean inRearBlindSpot;
 
-    /** True when the turret is stowed at \(0.0^\circ\) centerline (plow deployed or rear blind spot while not shooting). */
+    /** True when the turret is stowed at \(0.0^\circ\) centerline (front extension deployed or rear blind spot while not shooting). */
     public boolean stowed;
 
     /** True when Schmitt-trigger aim hysteresis and non-stowed firing gates are satisfied. */
@@ -78,6 +84,7 @@ public final class ShotSolution {
         virtualDistanceMeters = 0.0;
         timeOfFlightSeconds = 0.0;
         lineOfSightRateRadPerSec = 0.0;
+        phaseLeadRad = 0.0;
         turretYawRad = 0.0;
         desiredTurretYawUnclampedRad = 0.0;
         turretServoNormalized = 0.50;
@@ -102,6 +109,7 @@ public final class ShotSolution {
         this.virtualDistanceMeters = other.virtualDistanceMeters;
         this.timeOfFlightSeconds = other.timeOfFlightSeconds;
         this.lineOfSightRateRadPerSec = other.lineOfSightRateRadPerSec;
+        this.phaseLeadRad = other.phaseLeadRad;
         this.turretYawRad = other.turretYawRad;
         this.desiredTurretYawUnclampedRad = other.desiredTurretYawUnclampedRad;
         this.turretServoNormalized = other.turretServoNormalized;
