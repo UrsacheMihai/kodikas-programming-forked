@@ -102,7 +102,7 @@ public abstract class KodiOpMode extends LinearOpMode {
         initialize();
         try {
             while (!isStopRequested() && !isStarted()) {
-                tickInitLoop();
+                stepInitLoopWallClock();
                 idle();
             }
             if (!isStopRequested() && isStarted()) {

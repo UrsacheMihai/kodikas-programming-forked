@@ -23,6 +23,7 @@ import org.kodikas.ftclib.hardware.CachedMotor;
 import org.kodikas.ftclib.hardware.CachedServo;
 import org.kodikas.ftclib.hardware.LynxHubManager;
 import org.kodikas.ftclib.hardware.PowerBudgeter;
+import org.kodikas.ftclib.hardware.TelemetryCompact;
 import org.kodikas.ftclib.kodipursuit.KodiPathChain;
 import org.kodikas.ftclib.kodipursuit.KodiPursuitFollower;
 import org.kodikas.ftclib.localization.PoseEstimator;
@@ -503,4 +504,75 @@ public class ZeroAllocationAuditTest {
                 recordedModes.get(0));
     }
 
+
+    @Test
+    public void testTelemetryCompactVirtualClockTenHzAtOneFiftyHzLoop() {
+        TelemetryCompact compact = new TelemetryCompact(null);
+        double dt = 1.0 / 150.0;
+        int openWindows = 0;
+
+        for (int tick = 0; tick < 4500; tick++) {
+            compact.advanceClockSeconds(dt);
+            boolean open = compact.beginTick();
+            if (tick % 15 == 0) {
+                assertTrue("Expected 10 Hz window open at tick " + tick, open);
+                assertTrue(compact.commitTick());
+                openWindows++;
+            } else {
+                assertFalse("Expected 10 Hz window closed at tick " + tick, open);
+                assertFalse(compact.commitTick());
+            }
+        }
+
+        assertEquals(300, openWindows);
+        assertEquals(300L, compact.getTransmittedPacketCount());
+        assertEquals(4200L, compact.getSkippedTickCount());
+    }
+
+    @Test
+    public void testHardwareKodiOpModeWallClockInitAndPostStartTelemetry() {
+        final int[] initPackets = {0};
+        final int[] activePackets = {0};
+
+        org.kodikas.ftclib.hardware.KodiOpMode hwOpMode =
+                new org.kodikas.ftclib.hardware.KodiOpMode() {
+                    @Override
+                    protected void onInit() {
+                    }
+
+                    @Override
+                    protected void onInitLoop() {
+                        if (telemetryCompact.beginTick()) {
+                            telemetryCompact.addData("Phase", "INIT");
+                            if (telemetryCompact.commitTick()) {
+                                initPackets[0]++;
+                            }
+                        }
+                    }
+
+                    @Override
+                    protected void onLoop(double dtSeconds) {
+                        if (telemetryCompact.beginTick()) {
+                            telemetryCompact.addData("Phase", "RUN");
+                            if (telemetryCompact.commitTick()) {
+                                activePackets[0]++;
+                            }
+                        }
+                    }
+                };
+
+        hwOpMode.initialize();
+        hwOpMode.stepInitLoopWallClock();
+        assertEquals(1, initPackets[0]);
+
+        hwOpMode.startMatch();
+        hwOpMode.stepNanoTimeLoop();
+        assertEquals("Expected telemetry packet on first active tick after START", 1, activePackets[0]);
+
+        // Also verify transition from virtual-clock tickInitLoop() to wall-clock stepNanoTimeLoop()
+        hwOpMode.tickInitLoop();
+        hwOpMode.stepNanoTimeLoop();
+        assertEquals(2, activePackets[0]);
+        hwOpMode.stopMatch();
+    }
 }
