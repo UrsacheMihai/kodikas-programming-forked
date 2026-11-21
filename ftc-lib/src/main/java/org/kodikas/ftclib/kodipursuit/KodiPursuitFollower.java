@@ -345,8 +345,8 @@ public final class KodiPursuitFollower {
                     && headingErrorAbs <= constraints.headingToleranceRad
                     && (evalMeasuredSpeed <= constraints.settleVelocityMPerS
                             && commandedSpeedMPerS <= constraints.settleVelocityMPerS);
-            double timeoutPosScale = 2.50;
-            double timeoutHeadingScale = 2.00;
+            double timeoutPosScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.50 : 1.75;
+            double timeoutHeadingScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.00 : 1.75;
             boolean settledByTimeout = terminalHoldElapsedSec >= terminalSettleTimeoutSec
                     && distToEnd <= timeoutPosScale * constraints.positionToleranceM
                     && headingErrorAbs <= timeoutHeadingScale * constraints.headingToleranceRad;

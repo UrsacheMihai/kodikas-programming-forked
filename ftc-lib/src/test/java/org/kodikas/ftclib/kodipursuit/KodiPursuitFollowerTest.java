@@ -125,4 +125,66 @@ public class KodiPursuitFollowerTest {
         assertEquals(0.0, stictionOut.vx, 1.0e-9);
     }
 
+    @Test
+    public void testPinnedRobotAntiWindupAndStalledLipContactTimeoutSettle() {
+        PathConstraints constraints = new PathConstraints();
+        KodiPathChain longChain = KodiPathChain.builder(Pose2d.of(0.0, 0.0, 0.0))
+                .lineTo(Vec2d.of(2.50, 0.0))
+                .withConstantHeading(0.0)
+                .withConstraints(constraints)
+                .withEndVelocity(0.0)
+                .build();
+
+        KodiPursuitFollower follower = new KodiPursuitFollower();
+        follower.start(longChain);
+
+        Pose2d pinnedPose = Pose2d.of(0.0, 0.0, 0.0);
+        ChassisSpeeds zeroMeasured = ChassisSpeeds.of(0.0, 0.0, 0.0);
+        ChassisSpeeds outCmd = new ChassisSpeeds();
+        double dt = 1.0 / 150.0;
+        double maxAllowedPinnedCmd = 0.55 + constraints.maxAccelMPerS2 * dt + 1.0e-9;
+
+        // 1. Pinned at (0, 0, 0) for 1.0 second (150 ticks): commandedSpeedMPerS must NOT wind up to 1.85 m/s
+        for (int i = 0; i < 150; i++) {
+            follower.update(pinnedPose, zeroMeasured, dt, outCmd);
+            assertTrue(
+                    "Pinned anti-windup exceeded bound at tick " + i + ": " + follower.getCommandedSpeedMPerS(),
+                    follower.getCommandedSpeedMPerS() <= maxAllowedPinnedCmd);
+        }
+
+        // 2. Stalled perimeter/lip contact at 7.0 cm from endpoint (<= 2.50 * 0.032 = 0.080 m, > 1.75 * 0.032 = 0.056 m)
+        KodiPathChain terminalChain = KodiPathChain.builder(Pose2d.of(0.0, 0.0, 0.0))
+                .lineTo(Vec2d.of(1.00, 0.0))
+                .withConstantHeading(0.0)
+                .withConstraints(constraints)
+                .withEndVelocity(0.0)
+                .build();
+        follower.start(terminalChain);
+
+        Pose2d stalledLipPose = Pose2d.of(0.93, 0.0, Math.toRadians(3.5));
+
+        // If robot is still moving above settleVelocityMPerS (0.25 m/s > 0.08 m/s), 7.0 cm must NOT timeout-settle
+        ChassisSpeeds movingMeasured = ChassisSpeeds.of(0.25, 0.0, 0.0);
+        for (int i = 0; i < 200; i++) {
+            follower.update(stalledLipPose, movingMeasured, 0.01, outCmd);
+        }
+        assertFalse("Moving robot at 7.0 cm must not prematurely settle on timeout", follower.isFinished());
+
+        // When physically stalled (0.0 m/s <= 0.08 m/s) against perimeter lip at 7.0 cm & 3.5 deg:
+        // stays active before terminalSettleTimeoutSec (1.25 s), then settles cleanly at timeout!
+        follower.start(terminalChain);
+        for (int i = 0; i < 120; i++) { // 1.20 s < 1.25 s
+            follower.update(stalledLipPose, zeroMeasured, 0.01, outCmd);
+        }
+        assertFalse("Follower should remain active before terminalSettleTimeoutSec", follower.isFinished());
+
+        for (int i = 0; i < 10; i++) { // reaches >= 1.25 s
+            follower.update(stalledLipPose, zeroMeasured, 0.01, outCmd);
+        }
+        assertTrue("Stalled robot at 7.0 cm & 3.5 deg must settle cleanly at terminalSettleTimeoutSec",
+                follower.isFinished());
+        assertEquals(0.0, outCmd.vx, 1.0e-9);
+        assertEquals(0.0, outCmd.vy, 1.0e-9);
+        assertEquals(0.0, outCmd.omega, 1.0e-9);
+    }
 }
