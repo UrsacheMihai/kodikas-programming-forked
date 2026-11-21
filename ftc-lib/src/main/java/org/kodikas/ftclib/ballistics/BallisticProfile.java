@@ -11,10 +11,13 @@ import org.kodikas.ftclib.math.MathUtil;
  * interpolated hood angles and time-of-flight curves are \(C^1\)-continuous and
  * guaranteed free of Runge oscillations or non-monotonic overshoot.</p>
  *
- * <p>Enforces the strict \(\pm 5\%\) mechanical safety clamp {@code [0.05, 0.95]} on hood
- * servo normalized commands to prevent sector-gear slip at mechanical limits, and implements
- * a 2-stage automatic flywheel speed controller (warm idle {@code 0.55} when empty and idle,
- * instant scoring boost when intaking or holding \(\ge 1\) game piece).</p>
+ * <p>Enforces configurable normalized mechanical safety clamps (defaulting to
+ * {@code [0.05, 0.95]} and adjustable within {@code [0.0, 1.0]} via
+ * {@link #setHoodSafetyClamps(double, double)}, e.g., {@code [0.02, 0.98]} when driven by an
+ * external servo power injector) on hood servo commands to prevent sector-gear slip at
+ * mechanical limits, and implements a 2-stage automatic flywheel speed controller (warm idle
+ * {@code 0.55} when empty and idle, instant scoring boost when intaking or holding \(\ge 1\)
+ * game piece).</p>
  */
 public final class BallisticProfile {
 
@@ -37,6 +40,7 @@ public final class BallisticProfile {
     public static final int MAX_KNOTS = 16;
 
     private final double[] distancesMeters;
+    private final double[] rawHoodPitches;
     private final double[] hoodPitches;
     private final double[] tofSeconds;
     private final double[] scoringPowers;
@@ -92,6 +96,7 @@ public final class BallisticProfile {
             double warmIdlePower,
             double maxFlywheelRpm) {
         this.distancesMeters = new double[MAX_KNOTS];
+        this.rawHoodPitches = new double[MAX_KNOTS];
         this.hoodPitches = new double[MAX_KNOTS];
         this.tofSeconds = new double[MAX_KNOTS];
         this.scoringPowers = new double[MAX_KNOTS];
@@ -155,6 +160,7 @@ public final class BallisticProfile {
                 throw new IllegalArgumentException("Distances must be strictly increasing");
             }
             this.distancesMeters[i] = distances[i];
+            this.rawHoodPitches[i] = pitches[i];
             this.hoodPitches[i] = MathUtil.clamp(pitches[i], hoodMinClamp, hoodMaxClamp);
             this.tofSeconds[i] = Math.max(MIN_TOF_SECONDS, tofs[i]);
             this.scoringPowers[i] = MathUtil.clamp(powers[i], 0.0, 1.0);
@@ -168,12 +174,13 @@ public final class BallisticProfile {
 
     /**
      * Evaluates the monotonic piecewise-cubic interpolated hood pitch \(\phi_{\text{hood}}(d)\),
-     * strictly clamped to {@code [0.05, 0.95]} (\(\pm 5\%\) safety clamp).
+     * strictly clamped to the active hood safety bounds {@code [hoodMinClamp, hoodMaxClamp]}
+     * (default {@code [0.05, 0.95]}).
      *
      * <p>Allocation guarantee: {@code 0 bytes}.</p>
      *
      * @param distanceMeters horizontal distance to virtual target in meters
-     * @return clamped normalized hood servo setpoint in {@code [0.05, 0.95]}
+     * @return clamped normalized hood servo setpoint in {@code [hoodMinClamp, hoodMaxClamp]}
      */
     public double evaluateHoodPitch(double distanceMeters) {
         double rawPitch = MathUtil.interpolateMonotonicCubic(
@@ -194,6 +201,11 @@ public final class BallisticProfile {
      * @return projectile time-of-flight in seconds
      */
     public double evaluateTimeOfFlight(double distanceMeters) {
+        if (knotCount > 0 && distanceMeters < distancesMeters[0]) {
+            double d0 = Math.max(1.0e-3, distancesMeters[0]);
+            double scaled = tofSeconds[0] * (Math.max(0.0, distanceMeters) / d0);
+            return Math.max(MIN_TOF_SECONDS, scaled);
+        }
         double tof = MathUtil.interpolateMonotonicCubic(
                 distanceMeters, distancesMeters, tofSeconds, tofTangents, knotCount);
         return Math.max(MIN_TOF_SECONDS, tof);
@@ -256,19 +268,19 @@ public final class BallisticProfile {
     }
 
     /**
-     * Configures custom hood software clamps while enforcing the hard physical safety envelope
-     * {@code [0.05, 0.95]}.
+     * Configures custom hood software clamps within the full normalized servo domain
+     * {@code [0.0, 1.0]} (e.g., {@code [0.02, 0.98]} for {@code 540-2460 us} over {@code 500-2500 us}).
      *
-     * @param minNormalized requested lower clamp (clamped to {@code >= 0.05})
-     * @param maxNormalized requested upper clamp (clamped to {@code <= 0.95})
+     * @param minNormalized requested lower clamp (clamped to {@code [0.0, 1.0]})
+     * @param maxNormalized requested upper clamp (clamped to {@code [safeMin, 1.0]})
      */
     public void setHoodSafetyClamps(double minNormalized, double maxNormalized) {
-        double safeMin = MathUtil.clamp(minNormalized, HOOD_MIN_SAFE_NORMALIZED, HOOD_MAX_SAFE_NORMALIZED);
-        double safeMax = MathUtil.clamp(maxNormalized, safeMin, HOOD_MAX_SAFE_NORMALIZED);
+        double safeMin = MathUtil.clamp(minNormalized, 0.0, 1.0);
+        double safeMax = MathUtil.clamp(maxNormalized, safeMin, 1.0);
         this.hoodMinClamp = safeMin;
         this.hoodMaxClamp = safeMax;
         for (int i = 0; i < knotCount; i++) {
-            this.hoodPitches[i] = MathUtil.clamp(this.hoodPitches[i], hoodMinClamp, hoodMaxClamp);
+            this.hoodPitches[i] = MathUtil.clamp(this.rawHoodPitches[i], hoodMinClamp, hoodMaxClamp);
         }
         MathUtil.computeMonotonicCubicTangents(this.distancesMeters, this.hoodPitches, knotCount, this.hoodTangents);
     }
