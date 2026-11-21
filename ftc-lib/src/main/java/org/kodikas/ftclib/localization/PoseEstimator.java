@@ -28,6 +28,8 @@ public final class PoseEstimator {
 
     /** Maximum plausible single-tick odometry displacement in meters before ESD glitch rejection. */
     public static final double DEFAULT_MAX_STEP_METERS_PER_TICK = 0.20;
+    public static final double DEFAULT_MAX_HEADING_STEP_RAD_PER_TICK = 0.55;
+    public static final int MAX_CONSECUTIVE_GLITCH_COAST_TICKS = 5;
 
     /** Low-authority complementary filter gain for advisory AprilTag translation drift nudges. */
     public static final double DEFAULT_VISION_ALPHA = 0.06;
@@ -56,6 +58,8 @@ public final class PoseEstimator {
     private final Pose2d scratchCorrectedVisionPose = new Pose2d();
 
     private double maxStepMetersPerTick = DEFAULT_MAX_STEP_METERS_PER_TICK;
+    private double maxHeadingStepRadPerTick = DEFAULT_MAX_HEADING_STEP_RAD_PER_TICK;
+    private int consecutiveGlitchTicks = 0;
     private double visionAlpha = DEFAULT_VISION_ALPHA;
     private double maxVisionNudgeMeters = DEFAULT_MAX_VISION_NUDGE_METERS;
     private double maxVisionOutlierMeters = DEFAULT_MAX_VISION_OUTLIER_METERS;
@@ -198,16 +202,17 @@ public final class PoseEstimator {
         double deltaFieldY = rawY - lastRawPinpointPose.y;
         double stepDistance = Math.hypot(deltaFieldX, deltaFieldY);
 
-        if (stepDistance > maxStepMetersPerTick) {
-            lastGlitchCandidateRawPose.set(rawX, rawY, MathUtil.wrapAngleRad(rawHeadingRad));
+        double wrappedRawHeading = MathUtil.wrapAngleRad(rawHeadingRad);
+        double prevRawHeading = lastRawPinpointPose.heading;
+        double dtheta = MathUtil.angleDiffRad(wrappedRawHeading, prevRawHeading);
+        if (stepDistance > maxStepMetersPerTick || Math.abs(dtheta) > maxHeadingStepRadPerTick) {
+            lastGlitchCandidateRawPose.set(rawX, rawY, wrappedRawHeading);
             hasGlitchCandidatePose = true;
             coastOnGlitch(safeDt);
             return false;
         }
 
-        double prevRawHeading = lastRawPinpointPose.heading;
-        double wrappedRawHeading = MathUtil.wrapAngleRad(rawHeadingRad);
-        double dtheta = MathUtil.angleDiffRad(wrappedRawHeading, prevRawHeading);
+        consecutiveGlitchTicks = 0;
 
         // Rotate raw field displacement into the previous raw body frame
         double cosPrev = Math.cos(prevRawHeading);
@@ -245,6 +250,12 @@ public final class PoseEstimator {
 
     private void coastOnGlitch(double dtSeconds) {
         esdGlitchCount++;
+        consecutiveGlitchTicks++;
+        if (consecutiveGlitchTicks > MAX_CONSECUTIVE_GLITCH_COAST_TICKS) {
+            lastValidRobotVelocity.clear();
+            lastValidFieldVelocity.clear();
+            return;
+        }
         if (dtSeconds > 0.0) {
             scratchTwist.set(
                     lastValidRobotVelocity.vx * dtSeconds,
