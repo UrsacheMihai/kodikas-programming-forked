@@ -228,7 +228,10 @@ public final class KodiPursuitFollower {
         double dt = Math.max(0.0, dtSeconds);
         if (dt > 0.0) {
             double maxStepUp = constraints.maxAccelMPerS2 * dt;
-            double seedSpeed = Math.max(commandedSpeedMPerS, 0.20);
+            double antiWindupPrev = Double.isFinite(measuredLinearSpeed)
+                    ? Math.min(commandedSpeedMPerS, measuredLinearSpeed + MAX_PINNED_SPEED_LEAD_M_PER_S)
+                    : commandedSpeedMPerS;
+            double seedSpeed = Math.max(antiWindupPrev, 0.20);
             if (targetSpeed > seedSpeed + maxStepUp) {
                 commandedSpeedMPerS = seedSpeed + maxStepUp;
             } else {
@@ -342,7 +345,12 @@ public final class KodiPursuitFollower {
                     && headingErrorAbs <= constraints.headingToleranceRad
                     && (evalMeasuredSpeed <= constraints.settleVelocityMPerS
                             && commandedSpeedMPerS <= constraints.settleVelocityMPerS);
-            if (settledNormally) {
+            double timeoutPosScale = 2.50;
+            double timeoutHeadingScale = 2.00;
+            boolean settledByTimeout = terminalHoldElapsedSec >= terminalSettleTimeoutSec
+                    && distToEnd <= timeoutPosScale * constraints.positionToleranceM
+                    && headingErrorAbs <= timeoutHeadingScale * constraints.headingToleranceRad;
+            if (settledNormally || settledByTimeout) {
                 seg.evaluateTriggers(1.0, 0.0, scheduler);
                 if (currentSegmentIndex + 1 < activeChain.size()) {
                     currentSegmentIndex++;
