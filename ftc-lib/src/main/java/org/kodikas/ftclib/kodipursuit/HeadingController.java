@@ -99,8 +99,19 @@ public final class HeadingController {
         this.lastHeadingErrorRad = headingError;
 
         double rawOmega = constraints.kPHeading * headingError
-                - constraints.kDHeading * measuredOmega
-                + omegaFf;
+                + omegaFf
+                - constraints.kDHeading * (measuredOmega - omegaFf);
+        if (Math.abs(headingError) > constraints.headingToleranceRad
+                && constraints.minTurnStictionOmegaRadPerSec > 0.0
+                && constraints.turnStictionBreakawayOmegaRadPerSec > 0.0
+                && Math.abs(measuredOmega) < constraints.turnStictionBreakawayOmegaRadPerSec
+                && Math.abs(omegaFf) < 0.05) {
+            double stallBlend = 1.0 - (Math.abs(measuredOmega) / constraints.turnStictionBreakawayOmegaRadPerSec);
+            double stictionFloor = stallBlend * constraints.minTurnStictionOmegaRadPerSec;
+            if (rawOmega * headingError >= 0.0 && Math.abs(rawOmega) < stictionFloor) {
+                rawOmega = Math.copySign(stictionFloor, headingError);
+            }
+        }
         return MathUtil.clamp(rawOmega, -constraints.maxOmegaRadPerSec, constraints.maxOmegaRadPerSec);
     }
 

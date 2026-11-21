@@ -18,6 +18,12 @@ import org.kodikas.ftclib.math.Vec2d;
 public final class KodiPursuitFollower {
     private static final double DEFAULT_FLY_BY_RADIUS_M = 0.085;
     private static final double TERMINAL_HOLD_KP = 4.2;
+    private static final double MAX_PINNED_SPEED_LEAD_M_PER_S = 0.55;
+    /** Default terminal carpet stiction breakaway speed floor in meters/second ({@code 0.10 m/s}). */
+    public static final double DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S = 0.10;
+    /** Legacy alias for {@link #DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S}. */
+    public static final double DEFAULT_MIN_STICTION_SPEED_M_PER_S = DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S;
+    public static final double DEFAULT_TERMINAL_SETTLE_TIMEOUT_SEC = 1.25;
 
     private final GuidedVectorField gvf = new GuidedVectorField();
     private final VelocityEnvelope velocityEnvelope = new VelocityEnvelope();
@@ -37,6 +43,9 @@ public final class KodiPursuitFollower {
     private double currentT = 0.0;
     private double commandedSpeedMPerS = 0.0;
     private double flyByRadiusMeters = DEFAULT_FLY_BY_RADIUS_M;
+    private double minTranslationalSpeedOverrideMPerS = Double.NaN;
+    private double terminalSettleTimeoutSec = DEFAULT_TERMINAL_SETTLE_TIMEOUT_SEC;
+    private double terminalHoldElapsedSec = 0.0;
     private boolean active = false;
     private boolean finished = true;
 
@@ -54,6 +63,7 @@ public final class KodiPursuitFollower {
         this.currentSegmentIndex = 0;
         this.currentT = 0.0;
         this.commandedSpeedMPerS = 0.0;
+        this.terminalHoldElapsedSec = 0.0;
         if (chain == null || chain.size() == 0) {
             this.active = false;
             this.finished = true;
@@ -73,6 +83,7 @@ public final class KodiPursuitFollower {
         this.active = false;
         this.finished = true;
         this.commandedSpeedMPerS = 0.0;
+        this.terminalHoldElapsedSec = 0.0;
     }
 
     /**
@@ -83,6 +94,45 @@ public final class KodiPursuitFollower {
      */
     public void setFlyByRadiusMeters(double flyByRadiusMeters) {
         this.flyByRadiusMeters = Math.max(0.01, flyByRadiusMeters);
+    }
+
+    /**
+     * Configures an explicit follower-wide minimum translational breakaway speed in meters/second
+     * applied when {@code distToEnd > positionToleranceM} to overcome foam-tile stiction.
+     *
+     * @param minTranslationalSpeedMPerS minimum translational speed in m/s ({@code >= 0.0})
+     */
+    public void setMinTranslationalSpeedMPerS(double minTranslationalSpeedMPerS) {
+        if (Double.isFinite(minTranslationalSpeedMPerS)) {
+            this.minTranslationalSpeedOverrideMPerS = Math.max(0.0, minTranslationalSpeedMPerS);
+        }
+    }
+
+    /**
+     * Returns the configured minimum translational breakaway speed in meters/second.
+     *
+     * @return minimum translational speed in m/s
+     */
+    public double getMinTranslationalSpeedMPerS() {
+        return Double.isFinite(minTranslationalSpeedOverrideMPerS)
+                ? minTranslationalSpeedOverrideMPerS
+                : DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S;
+    }
+
+    public void setMinStictionSpeedMPerS(double minStictionSpeedMPerS) {
+        setMinTranslationalSpeedMPerS(minStictionSpeedMPerS);
+    }
+
+    public double getMinStictionSpeedMPerS() {
+        return getMinTranslationalSpeedMPerS();
+    }
+
+    public void setTerminalSettleTimeoutSec(double terminalSettleTimeoutSec) {
+        this.terminalSettleTimeoutSec = Math.max(0.10, terminalSettleTimeoutSec);
+    }
+
+    public double getTerminalSettleTimeoutSec() {
+        return terminalSettleTimeoutSec;
     }
 
     /**
@@ -171,6 +221,10 @@ public final class KodiPursuitFollower {
         double targetSpeed = velocityEnvelope.computeTargetSpeed(
                 curve, table, currentT, constraints, seg.endVelocityMPerS);
 
+        double measuredLinearSpeed = (measuredRobotSpeeds != null)
+                ? Math.sqrt(measuredRobotSpeeds.vx * measuredRobotSpeeds.vx
+                        + measuredRobotSpeeds.vy * measuredRobotSpeeds.vy)
+                : Double.NaN;
         double dt = Math.max(0.0, dtSeconds);
         if (dt > 0.0) {
             double maxStepUp = constraints.maxAccelMPerS2 * dt;
@@ -190,16 +244,27 @@ public final class KodiPursuitFollower {
         double distToEnd = Math.sqrt(dxEnd * dxEnd + dyEnd * dyEnd);
         double kappa = curve.curvature(currentT);
 
-        boolean inTerminalHold = !isFlyBy && (currentT >= 0.98 || sRem <= 0.12);
+        boolean inTerminalHold = !isFlyBy && (currentT >= 0.98 || sRem <= 0.12 || distToEnd <= 0.12);
+        double configuredStictionFloor = Double.isFinite(minTranslationalSpeedOverrideMPerS)
+                ? minTranslationalSpeedOverrideMPerS
+                : Math.max(0.0, constraints.minTranslationalSpeedMPerS);
+        double stictionFloor = Math.min(configuredStictionFloor, constraints.maxVelMPerS);
         double fvx;
         double fvy;
 
         if (inTerminalHold) {
-            double propSpeed = Math.min(constraints.maxVelMPerS, TERMINAL_HOLD_KP * distToEnd);
-            double decelEnvelope = Math.sqrt(2.0 * Math.max(constraints.maxDecelMPerS2, 0.5) * distToEnd);
-            double holdSpeed = Math.min(propSpeed, decelEnvelope);
+            terminalHoldElapsedSec += dt;
+            double holdSpeed;
+            if (distToEnd <= constraints.positionToleranceM) {
+                holdSpeed = 0.0;
+            } else {
+                double propSpeed = Math.min(constraints.maxVelMPerS, TERMINAL_HOLD_KP * distToEnd);
+                double decelEnvelope = Math.sqrt(2.0 * Math.max(constraints.maxDecelMPerS2, 0.5) * distToEnd);
+                double rawHoldSpeed = Math.min(propSpeed, decelEnvelope);
+                holdSpeed = Math.max(rawHoldSpeed, stictionFloor);
+            }
             commandedSpeedMPerS = holdSpeed;
-            if (distToEnd > MathUtil.EPSILON) {
+            if (distToEnd > MathUtil.EPSILON && holdSpeed > 0.0) {
                 fvx = holdSpeed * (dxEnd / distToEnd);
                 fvy = holdSpeed * (dyEnd / distToEnd);
             } else {
@@ -207,14 +272,24 @@ public final class KodiPursuitFollower {
                 fvy = 0.0;
             }
         } else {
+            terminalHoldElapsedSec = 0.0;
+            if (distToEnd > constraints.positionToleranceM && commandedSpeedMPerS < stictionFloor) {
+                commandedSpeedMPerS = stictionFloor;
+            }
             velocityEnvelope.computeCentripetalFeedforwardInto(
                     commandedSpeedMPerS,
                     kappa,
                     scratchNormalLeft,
                     constraints.kCentripetal,
                     scratchCentripetal);
-            double rawVx = commandedSpeedMPerS * scratchGvfDir.x + scratchCentripetal.x * dt;
-            double rawVy = commandedSpeedMPerS * scratchGvfDir.y + scratchCentripetal.y * dt;
+            double latNorm = 1.0 / Math.max(constraints.maxLateralAccelMPerS2, 1.0);
+            double latRatio = MathUtil.clamp(
+                    constraints.kCentripetal * commandedSpeedMPerS * commandedSpeedMPerS * kappa * latNorm,
+                    -0.35,
+                    0.35);
+            double vCent = latRatio * commandedSpeedMPerS * 0.25;
+            double rawVx = commandedSpeedMPerS * scratchGvfDir.x + vCent * scratchNormalLeft.x;
+            double rawVy = commandedSpeedMPerS * scratchGvfDir.y + vCent * scratchNormalLeft.y;
             double rawMag = Math.sqrt(rawVx * rawVx + rawVy * rawVy);
             if (rawMag > commandedSpeedMPerS && rawMag > MathUtil.EPSILON) {
                 double scale = commandedSpeedMPerS / rawMag;
@@ -227,9 +302,18 @@ public final class KodiPursuitFollower {
 
         scratchFieldVel.set(fvx, fvy);
 
-        double progressFraction = inTerminalHold
-                ? 1.0
-                : ((sTotal > MathUtil.EPSILON) ? (sCurr / sTotal) : 1.0);
+        double baseProgress = (sTotal > MathUtil.EPSILON) ? (sCurr / sTotal) : 1.0;
+        double progressFraction;
+        if (inTerminalHold) {
+            double holdSpan = Math.max(1.0e-3, 0.12 - constraints.positionToleranceM);
+            double holdBlend = MathUtil.clamp(
+                    (0.12 - Math.max(distToEnd, constraints.positionToleranceM)) / holdSpan,
+                    0.0,
+                    1.0);
+            progressFraction = baseProgress + holdBlend * (1.0 - baseProgress);
+        } else {
+            progressFraction = baseProgress;
+        }
         double measuredOmega = (measuredRobotSpeeds != null) ? measuredRobotSpeeds.omega : 0.0;
         double omegaCmd = headingController.computeOmega(
                 seg.headingMode,
@@ -247,28 +331,24 @@ public final class KodiPursuitFollower {
                 constraints);
 
         if (!isFlyBy) {
-            if (distToEnd <= constraints.positionToleranceM) {
-                commandedSpeedMPerS = 0.0;
-                outRobotSpeeds.vx = 0.0;
-                outRobotSpeeds.vy = 0.0;
-            }
-            double measuredLinearSpeed = (measuredRobotSpeeds != null)
-                    ? Math.sqrt(measuredRobotSpeeds.vx * measuredRobotSpeeds.vx
-                            + measuredRobotSpeeds.vy * measuredRobotSpeeds.vy)
+            double evalMeasuredSpeed = Double.isFinite(measuredLinearSpeed)
+                    ? measuredLinearSpeed
                     : commandedSpeedMPerS;
             double headingErrorAbs = (seg.headingMode == HeadingController.HeadingMode.CONSTANT
                     || seg.headingMode == HeadingController.HeadingMode.INTERPOLATED)
                     ? Math.abs(MathUtil.angleDiffRad(seg.endHeadingRad, currentPose.heading))
                     : Math.abs(headingController.getLastHeadingErrorRad());
-            if (distToEnd <= constraints.positionToleranceM
+            boolean settledNormally = distToEnd <= constraints.positionToleranceM
                     && headingErrorAbs <= constraints.headingToleranceRad
-                    && (measuredLinearSpeed <= constraints.settleVelocityMPerS
-                            && commandedSpeedMPerS <= constraints.settleVelocityMPerS)) {
+                    && (evalMeasuredSpeed <= constraints.settleVelocityMPerS
+                            && commandedSpeedMPerS <= constraints.settleVelocityMPerS);
+            if (settledNormally) {
                 seg.evaluateTriggers(1.0, 0.0, scheduler);
                 if (currentSegmentIndex + 1 < activeChain.size()) {
                     currentSegmentIndex++;
                     currentT = 0.0;
                     commandedSpeedMPerS = 0.0;
+                    terminalHoldElapsedSec = 0.0;
                 } else {
                     active = false;
                     finished = true;

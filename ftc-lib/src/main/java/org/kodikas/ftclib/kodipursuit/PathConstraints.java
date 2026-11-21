@@ -29,14 +29,14 @@ public final class PathConstraints {
     /** Centripetal normal slip-compensation feedforward gain ({@code 0.28}). */
     public double kCentripetal = 0.28;
 
-    /** Heading proportional gain {@code kP} in {@code (rad/s) / rad} ({@code 2.05}). */
-    public double kPHeading = 2.05;
+    /** Heading proportional gain {@code kP} in {@code (rad/s) / rad} ({@code 4.20}). */
+    public double kPHeading = 4.20;
 
-    /** Heading derivative damping gain {@code kD} in {@code (rad/s) / (rad/s)} ({@code 0.17}). */
-    public double kDHeading = 0.17;
+    /** Heading derivative damping gain {@code kD} in {@code (rad/s) / (rad/s)} ({@code 0.22}). */
+    public double kDHeading = 0.22;
 
-    /** Maximum commanded angular velocity magnitude in radians/second ({@code 3.5 rad/s}). */
-    public double maxOmegaRadPerSec = 3.5;
+    /** Maximum commanded angular velocity magnitude in radians/second ({@code 5.2 rad/s}). */
+    public double maxOmegaRadPerSec = 5.2;
 
     /** Terminal spatial position settle tolerance in meters ({@code 0.032 m = 32 mm}). */
     public double positionToleranceM = 0.032;
@@ -46,6 +46,24 @@ public final class PathConstraints {
 
     /** Terminal linear speed threshold below which the robot is considered settled ({@code 0.08 m/s}). */
     public double settleVelocityMPerS = 0.08;
+
+    /**
+     * Minimum translational breakaway speed in meters/second ({@code 0.10 m/s}) applied when
+     * {@code distToEnd > positionToleranceM} so Mecanum rollers overcome foam-tile stiction.
+     */
+    public double minTranslationalSpeedMPerS = 0.10;
+
+    /**
+     * Minimum breakaway angular velocity command in radians/second ({@code 0.38 rad/s}) applied
+     * on foam tiles when rotationally stalled outside {@link #headingToleranceRad}.
+     */
+    public double minTurnStictionOmegaRadPerSec = 0.38;
+
+    /**
+     * Measured angular speed threshold in radians/second ({@code 0.12 rad/s}) below which
+     * rotational stiction breakaway boost smoothly tapers in toward {@link #minTurnStictionOmegaRadPerSec}.
+     */
+    public double turnStictionBreakawayOmegaRadPerSec = 0.12;
 
     /** Constructs a constraint struct initialized to competition defaults. */
     public PathConstraints() {
@@ -122,6 +140,9 @@ public final class PathConstraints {
         this.positionToleranceM = other.positionToleranceM;
         this.headingToleranceRad = other.headingToleranceRad;
         this.settleVelocityMPerS = other.settleVelocityMPerS;
+        this.minTranslationalSpeedMPerS = other.minTranslationalSpeedMPerS;
+        this.minTurnStictionOmegaRadPerSec = other.minTurnStictionOmegaRadPerSec;
+        this.turnStictionBreakawayOmegaRadPerSec = other.turnStictionBreakawayOmegaRadPerSec;
         return this;
     }
 }
