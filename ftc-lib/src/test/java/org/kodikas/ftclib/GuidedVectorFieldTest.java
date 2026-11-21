@@ -171,4 +171,42 @@ public class GuidedVectorFieldTest {
         assertEquals(0.8, blueEnd.x, 1e-9);
         assertEquals(2.4, blueEnd.y, 1e-9);
     }
+
+    @Test
+    public void testCrossSegmentBackwardBrakingAndStrictSettleCondition() {
+        // Segment 0 requests 1.80 m/s end velocity, followed by a short 0.15 m segment ending at 0.0 m/s
+        PathConstraints c = new PathConstraints();
+        KodiPathChain chain = KodiPathChain.builder(Pose2d.of(0.0, 0.0, 0.0))
+                .lineTo(Vec2d.of(1.50, 0.0))
+                .withEndVelocity(1.80)
+                .lineTo(Vec2d.of(1.65, 0.0))
+                .withEndVelocity(0.0)
+                .build();
+
+        // Max entry speed into a 0.15 m segment with maxDecel = 2.85 m/s^2 is sqrt(2 * 2.85 * 0.15) ≈ 0.92466 m/s
+        double expectedMaxEntry = Math.sqrt(2.0 * c.maxDecelMPerS2 * 0.15);
+        assertEquals(expectedMaxEntry, chain.getSegment(0).endVelocityMPerS, 1.0e-3);
+
+        // Verify strict settle requires BOTH measuredLinearSpeed and commandedSpeed <= settleVelocityMPerS
+        KodiPathChain singleSeg = KodiPathChain.builder(Pose2d.of(0.0, 0.0, 0.0))
+                .lineTo(Vec2d.of(1.00, 0.0))
+                .withConstantHeading(0.0)
+                .withEndVelocity(0.0)
+                .build();
+        KodiPursuitFollower follower = new KodiPursuitFollower();
+        follower.start(singleSeg);
+
+        // Robot is inside positionToleranceM (0.985 m vs 1.00 m -> 0.015 m <= 0.032 m),
+        // but measured speed is still 0.65 m/s (> 0.08 m/s settleVelocityMPerS) -> must NOT finish yet!
+        Pose2d nearEndPose = Pose2d.of(0.985, 0.0, 0.0);
+        ChassisSpeeds fastMeasured = ChassisSpeeds.of(0.65, 0.0, 0.0);
+        ChassisSpeeds outCmd = new ChassisSpeeds();
+        follower.update(nearEndPose, fastMeasured, 0.010, outCmd);
+        assertFalse("Follower must not settle while measured speed exceeds settleVelocityMPerS", follower.isFinished());
+
+        // Once measured speed drops below settleVelocityMPerS (0.04 m/s <= 0.08 m/s), it settles cleanly
+        ChassisSpeeds slowMeasured = ChassisSpeeds.of(0.04, 0.0, 0.0);
+        follower.update(nearEndPose, slowMeasured, 0.010, outCmd);
+        assertTrue("Follower must settle once both position and measured velocity are within tolerance", follower.isFinished());
+    }
 }

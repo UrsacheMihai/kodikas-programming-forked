@@ -247,6 +247,11 @@ public final class KodiPursuitFollower {
                 constraints);
 
         if (!isFlyBy) {
+            if (distToEnd <= constraints.positionToleranceM) {
+                commandedSpeedMPerS = 0.0;
+                outRobotSpeeds.vx = 0.0;
+                outRobotSpeeds.vy = 0.0;
+            }
             double measuredLinearSpeed = (measuredRobotSpeeds != null)
                     ? Math.sqrt(measuredRobotSpeeds.vx * measuredRobotSpeeds.vx
                             + measuredRobotSpeeds.vy * measuredRobotSpeeds.vy)
@@ -258,7 +263,7 @@ public final class KodiPursuitFollower {
             if (distToEnd <= constraints.positionToleranceM
                     && headingErrorAbs <= constraints.headingToleranceRad
                     && (measuredLinearSpeed <= constraints.settleVelocityMPerS
-                            || commandedSpeedMPerS <= constraints.settleVelocityMPerS)) {
+                            && commandedSpeedMPerS <= constraints.settleVelocityMPerS)) {
                 seg.evaluateTriggers(1.0, 0.0, scheduler);
                 if (currentSegmentIndex + 1 < activeChain.size()) {
                     currentSegmentIndex++;

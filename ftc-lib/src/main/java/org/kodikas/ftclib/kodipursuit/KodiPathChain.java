@@ -499,6 +499,7 @@ public final class KodiPathChain {
             if (count > 0 && !explicitEndVelocity[count - 1]) {
                 segments[count - 1].endVelocityMPerS = 0.0;
             }
+            VelocityEnvelope.enforceCrossSegmentBraking(segments, count);
             KodiPathChain chain = new KodiPathChain(startPose, segments, count);
             if (mirrorAlliance == Alliance.BLUE) {
                 return chain.mirrorForAlliance(mirrorAlliance, mirrorSymmetry, mirrorFieldSizeMeters);

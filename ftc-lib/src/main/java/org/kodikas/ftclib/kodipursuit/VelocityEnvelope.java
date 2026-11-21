@@ -77,6 +77,48 @@ public final class VelocityEnvelope {
     }
 
     /**
+     * Computes the maximum dynamically feasible entry speed at {@code t = 0.0} of {@code segment}
+     * that respects its length, max deceleration, curvature profile, and terminal velocity.
+     *
+     * @param segment target segment
+     * @return maximum achievable entry speed in meters/second
+     */
+    public double maxAchievableEntrySpeed(KodiPathSegment segment) {
+        if (segment == null) {
+            return 0.0;
+        }
+        return computeTargetSpeed(
+                segment.curve,
+                segment.arcLengthTable,
+                0.0,
+                segment.constraints,
+                segment.endVelocityMPerS);
+    }
+
+    /**
+     * Enforces backward cross-segment braking consistency across a multi-segment chain in-place.
+     *
+     * @param segments pre-allocated segment array
+     * @param count    active segment count
+     */
+    public static void enforceCrossSegmentBraking(KodiPathSegment[] segments, int count) {
+        if (segments == null || count < 2) {
+            return;
+        }
+        VelocityEnvelope solver = new VelocityEnvelope();
+        for (int i = count - 2; i >= 0; i--) {
+            KodiPathSegment curr = segments[i];
+            KodiPathSegment next = segments[i + 1];
+            if (curr != null && next != null && curr.endVelocityMPerS > 0.0) {
+                double maxEntry = solver.maxAchievableEntrySpeed(next);
+                if (curr.endVelocityMPerS > maxEntry) {
+                    curr.endVelocityMPerS = maxEntry;
+                }
+            }
+        }
+    }
+
+    /**
      * Computes the centripetal normal feedforward correction vector
      * {@code a_cent,ff = k_cent * v^2 * kappa(t^*) * N(t^*)} into {@code outFeedforward}.
      *
