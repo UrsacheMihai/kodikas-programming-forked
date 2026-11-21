@@ -20,6 +20,11 @@ public final class ArcLengthTable {
     public static final int DEFAULT_INTERVALS = 128;
 
     private static final int NEWTON_ITERATIONS = 3;
+    private static final int GOLDEN_SECTION_ITERATIONS = 28;
+    private static final double INV_PHI = 0.6180339887498949;
+    private static final double LOCAL_WINDOW_BACK_T = 0.18;
+    private static final double LOCAL_WINDOW_FWD_T = 0.24;
+    private static final double LOCAL_FALLBACK_MAX_DIST_SQ = 0.36;
 
     private final int intervals;
     private final int sampleCount;
@@ -273,10 +278,34 @@ public final class ArcLengthTable {
         double qx = queryPoint.x;
         double qy = queryPoint.y;
 
-        int bestIdx1 = 0;
+        boolean hasValidLastT = Double.isFinite(lastT) && lastT >= 0.0 && lastT <= 1.0;
+        int searchStartIdx = 0;
+        int searchEndIdx = sampleCount - 1;
+        boolean usingLocalWindow = false;
+
+        if (hasValidLastT) {
+            int localMinIdx = Math.max(0, (int) Math.floor(Math.max(0.0, lastT - LOCAL_WINDOW_BACK_T) * intervals));
+            int localMaxIdx = Math.min(sampleCount - 1, (int) Math.ceil(Math.min(1.0, lastT + LOCAL_WINDOW_FWD_T) * intervals));
+            double bestLocalDistSq = Double.POSITIVE_INFINITY;
+            for (int i = localMinIdx; i <= localMaxIdx; i++) {
+                double dx = xSamples[i] - qx;
+                double dy = ySamples[i] - qy;
+                double dSq = dx * dx + dy * dy;
+                if (dSq < bestLocalDistSq) {
+                    bestLocalDistSq = dSq;
+                }
+            }
+            if (bestLocalDistSq <= LOCAL_FALLBACK_MAX_DIST_SQ) {
+                searchStartIdx = localMinIdx;
+                searchEndIdx = localMaxIdx;
+                usingLocalWindow = true;
+            }
+        }
+
+        int bestIdx1 = searchStartIdx;
         double bestDistSq1 = Double.POSITIVE_INFINITY;
 
-        for (int i = 0; i < sampleCount; i++) {
+        for (int i = searchStartIdx; i <= searchEndIdx; i++) {
             double dx = xSamples[i] - qx;
             double dy = ySamples[i] - qy;
             double dSq = dx * dx + dy * dy;
@@ -288,7 +317,7 @@ public final class ArcLengthTable {
 
         int bestIdx2 = -1;
         double bestDistSq2 = Double.POSITIVE_INFINITY;
-        for (int i = 0; i < sampleCount; i++) {
+        for (int i = searchStartIdx; i <= searchEndIdx; i++) {
             if (Math.abs(i - bestIdx1) <= 3) {
                 continue;
             }
@@ -315,7 +344,7 @@ public final class ArcLengthTable {
             }
         }
 
-        if (lastT >= 0.0 && lastT <= 1.0) {
+        if (hasValidLastT) {
             double candLast = refineNewtonRaphson(curve, qx, qy, lastT);
             curve.evalInto(candLast, scratchPos);
             double dSqLast = distSq(scratchPos.x, scratchPos.y, qx, qy);
@@ -325,15 +354,19 @@ public final class ArcLengthTable {
             }
         }
 
-        double dSq0 = distSq(xSamples[0], ySamples[0], qx, qy);
-        if (dSq0 < bestRefinedDistSq) {
-            bestRefinedDistSq = dSq0;
-            bestT = 0.0;
+        if (!usingLocalWindow || searchStartIdx == 0) {
+            double dSq0 = distSq(xSamples[0], ySamples[0], qx, qy);
+            if (dSq0 < bestRefinedDistSq) {
+                bestRefinedDistSq = dSq0;
+                bestT = 0.0;
+            }
         }
 
-        double dSq1 = distSq(xSamples[sampleCount - 1], ySamples[sampleCount - 1], qx, qy);
-        if (dSq1 < bestRefinedDistSq) {
-            bestT = 1.0;
+        if (!usingLocalWindow || searchEndIdx == sampleCount - 1) {
+            double dSq1 = distSq(xSamples[sampleCount - 1], ySamples[sampleCount - 1], qx, qy);
+            if (dSq1 < bestRefinedDistSq) {
+                bestT = 1.0;
+            }
         }
 
         return bestT;
