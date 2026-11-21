@@ -305,6 +305,52 @@ public class ZeroAllocationAuditTest {
         // 5d. Rejected when discrepancy exceeds 0.45 m outlier gate
         vis.set(2.00, 1.00, 0.0, 0.025, 1.5, 1.6, 7, true);
         assertFalse(estimator.fuseVision(vis, 0.0, 0.250));
+
+        // 6. Verify rotational glitch gate (> 0.55 rad single-tick heading jump rejected)
+        double prevX = estimator.getEstimatedPose().x;
+        assertFalse(estimator.updateOdometry(prevX + 0.01, 1.00, 1.20, 1.0, 0.0, 0.0, dt));
+
+        // 7. Verify consecutive glitch coast cap (stops coasting after MAX_CONSECUTIVE_GLITCH_COAST_TICKS = 5)
+        for (int g = 0; g < PoseEstimator.MAX_CONSECUTIVE_GLITCH_COAST_TICKS + 2; g++) {
+            assertFalse(estimator.updateOdometry(Double.NaN, 1.00, 0.0, 2.0, 0.0, 0.0, dt));
+        }
+        double xAtCoastStop = estimator.getEstimatedPose().x;
+        assertFalse(estimator.updateOdometry(Double.NaN, 1.00, 0.0, 2.0, 0.0, 0.0, dt));
+        assertEquals(xAtCoastStop, estimator.getEstimatedPose().x, 1.0e-9);
+
+        // 8. Verify latency ring buffer prevents backward drag on moving robot
+        PoseEstimator latencyEst = new PoseEstimator(Pose2d.of(0.0, 0.0, 0.0));
+        for (int k = 1; k <= 10; k++) {
+            latencyEst.updateOdometry(0.02 * k, 0.0, 0.0, 2.0, 0.0, 0.0, 0.010);
+        }
+        assertEquals(0.20, latencyEst.getEstimatedPose().x, 1.0e-6);
+        // Vision observation captured 40 ms ago (when robot was at x = 0.12 m) reports x = 0.12 m
+        vis.set(0.12, 0.0, 0.0, 0.040, 1.5, 1.5, 30, true);
+        assertTrue(latencyEst.fuseVision(vis, 0.0, 0.50));
+        // Because historical pose at t - 0.040s was 0.12m, innovation is 0.0m -> zero backward drag!
+        assertEquals(0.20, latencyEst.getEstimatedPose().x, 1.0e-6);
+
+        // 9. Verify Pinpoint gyro stays authoritative during normal play, and multi-tag vision re-anchors after ESD reset
+        PoseEstimator esdHeadingEst = new PoseEstimator(Pose2d.of(1.00, 1.00, Math.toRadians(50.0)));
+        assertFalse(esdHeadingEst.isHeadingReanchorNeeded());
+        vis.set(1.00, 1.00, Math.toRadians(65.0), 0.020, 2.0, 1.5, 34, 2, true);
+        assertTrue(esdHeadingEst.fuseVision(vis, 0.0, 0.50));
+        assertEquals(Math.toRadians(50.0), esdHeadingEst.getEstimatedPose().heading, 1.0e-6);
+
+        // Simulate Pinpoint IMU reset to 0.0 rad (0.873 rad jump > 0.55 rad gate) while physical robot rotated to 65 deg
+        assertFalse(esdHeadingEst.updateOdometry(1.00, 1.00, 0.0, 0.0, 0.0, 0.0, 0.010));
+        assertTrue(esdHeadingEst.isHeadingReanchorNeeded());
+        assertTrue(esdHeadingEst.updateOdometry(1.00, 1.00, 0.0, 0.0, 0.0, 0.0, 0.010));
+        // Single-tag or far (> 2.2 m) observation must NOT re-anchor heading
+        vis.set(1.00, 1.00, Math.toRadians(65.0), 0.010, 2.0, 1.5, 34, 1, true);
+        assertFalse(esdHeadingEst.fuseVisionHeading(vis, 1, 1.5, 0.0, 0.50));
+        vis.set(1.00, 1.00, Math.toRadians(65.0), 0.010, 2.0, 2.6, 34, 2, true);
+        assertFalse(esdHeadingEst.fuseVisionHeading(vis, 2, 2.6, 0.0, 0.50));
+        // Multi-tag (>= 2 tags, <= 2.2 m) re-anchors heading cleanly and clears flag!
+        vis.set(1.00, 1.00, Math.toRadians(65.0), 0.010, 2.0, 1.6, 34, 2, true);
+        assertTrue(esdHeadingEst.fuseVisionHeading(vis, 2, 1.6, 0.0, 0.50));
+        assertEquals(Math.toRadians(65.0), esdHeadingEst.getEstimatedPose().heading, 1.0e-4);
+        assertFalse(esdHeadingEst.isHeadingReanchorNeeded());
     }
 
     @Test

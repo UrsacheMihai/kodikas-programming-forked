@@ -475,6 +475,19 @@ public final class PoseEstimator {
             histY[idx] += nudgeY;
         }
 
+        if (autoVisionHeadingReanchorOnEsd
+                && headingReanchorNeeded
+                && measurement.tagCount >= DEFAULT_MIN_HEADING_REANCHOR_TAG_COUNT
+                && Double.isFinite(measurement.tagDistanceMeters)
+                && measurement.tagDistanceMeters > 0.0
+                && measurement.tagDistanceMeters <= DEFAULT_MAX_HEADING_REANCHOR_DIST_METERS
+                && Double.isFinite(measurement.measuredFieldPose.heading)) {
+            applyLatencyCompensatedHeadingBlend(
+                    measurement.measuredFieldPose.heading,
+                    refHeading,
+                    DEFAULT_HEADING_REANCHOR_ALPHA);
+        }
+
         visionAcceptedCount++;
         return true;
     }
