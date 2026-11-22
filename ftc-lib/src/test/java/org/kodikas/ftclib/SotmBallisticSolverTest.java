@@ -428,4 +428,69 @@ public class SotmBallisticSolverTest {
         assertEquals(0.0, copied.phaseLeadRad, 1.0e-12);
     }
 
+    @Test
+    public void testRearBlindSpotSchmittTriggerHysteresis() {
+        BallisticProfile profile = BallisticProfile.createDefault();
+        SotmSolver solver = new SotmSolver(profile, 0.0, 0.0);
+        ShotSolution solution = new ShotSolution();
+        ChassisSpeeds zeroVel = ChassisSpeeds.of(0.0, 0.0, 0.0);
+        Vec2d targetAhead = Vec2d.of(2.0, 0.0);
+
+        // Verify inverted bounds clamp exitDeg <= enterDeg
+        solver.setBlindSpotHysteresisDeg(68.0, 75.0);
+        assertEquals(68.0, solver.getBlindSpotEnterDeg(), 1.0e-9);
+        assertEquals(68.0, solver.getBlindSpotExitDeg(), 1.0e-9);
+
+        // Configure 72.0 deg enter / 64.0 deg exit hysteresis
+        solver.setBlindSpotHysteresisDeg(
+                SotmSolver.DEFAULT_BLIND_SPOT_ENTER_DEG,
+                SotmSolver.DEFAULT_BLIND_SPOT_EXIT_DEG);
+        assertEquals(72.0, solver.getBlindSpotEnterDeg(), 1.0e-9);
+        assertEquals(64.0, solver.getBlindSpotExitDeg(), 1.0e-9);
+
+        // 1. At +70.5 deg (<= 72.0 deg enter): stays unlatched and tracking
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-70.5)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertFalse(solution.inRearBlindSpot);
+        assertFalse(solution.stowed);
+
+        // 2. Crosses above +72.0 deg (+72.5 deg): latches rear blind spot -> stows at 0.0 deg
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-72.5)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertTrue(solution.inRearBlindSpot);
+        assertTrue(solution.stowed);
+        assertEquals(0.0, solution.turretYawRad, 1.0e-9);
+
+        // 3. Returns to +68.0 deg (between 64.0 and 72.0 deg): Schmitt trigger HOLDS stowed!
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-68.0)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertTrue(solution.inRearBlindSpot);
+        assertTrue(solution.stowed);
+
+        // 4. Returns to +64.1 deg (>= 64.0 deg exit): still holds stowed
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-64.1)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertTrue(solution.inRearBlindSpot);
+        assertTrue(solution.stowed);
+
+        // 5. Drops below 64.0 deg (+63.5 deg): unlatches rear blind spot -> resumes tracking!
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-63.5)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertFalse(solution.inRearBlindSpot);
+        assertFalse(solution.stowed);
+        assertEquals(Math.toRadians(60.0), solution.turretYawRad, 1.0e-6);
+
+        // 6. Rises back to +69.0 deg (<= 72.0 deg enter): remains unlatched
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(-69.0)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertFalse(solution.inRearBlindSpot);
+        assertFalse(solution.stowed);
+
+        // 7. Re-latch on negative side (-74.0 deg -> psiInst = -74.0 deg), then verify resetReadinessLatch clears it
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(74.0)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertTrue(solution.inRearBlindSpot);
+        solver.resetReadinessLatch();
+        solver.solve(Pose2d.of(0.0, 0.0, Math.toRadians(69.0)), zeroVel, targetAhead, 1, false, false, false, solution);
+        assertFalse(solution.inRearBlindSpot);
+
+        // 8. Verify setAngularLimitsDeg synchronizes blindSpotRad, blindSpotEnterRad, and blindSpotExitRad
+        solver.setAngularLimitsDeg(60.0, 55.0, 70.0);
+        assertEquals(70.0, solver.getBlindSpotDeg(), 1.0e-9);
+        assertEquals(70.0, solver.getBlindSpotEnterDeg(), 1.0e-9);
+        assertEquals(70.0, solver.getBlindSpotExitDeg(), 1.0e-9);
+    }
 }
