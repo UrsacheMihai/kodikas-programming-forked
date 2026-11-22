@@ -6,7 +6,7 @@
     {
       "id": 30,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, -0.15115,
@@ -18,7 +18,7 @@
     {
       "id": 31,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, -0.26615,
@@ -30,7 +30,7 @@
     {
       "id": 32,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, -0.38115,
@@ -42,7 +42,7 @@
     {
       "id": 33,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, -0.49615,
@@ -54,7 +54,7 @@
     {
       "id": 34,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, -0.49615,
@@ -66,7 +66,7 @@
     {
       "id": 35,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, -0.38115,
@@ -78,7 +78,7 @@
     {
       "id": 36,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, -0.26615,
@@ -90,7 +90,7 @@
     {
       "id": 37,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, -0.15115,
@@ -102,7 +102,7 @@
     {
       "id": 38,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, 0.15115,
@@ -114,7 +114,7 @@
     {
       "id": 39,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, 0.26615,
@@ -126,7 +126,7 @@
     {
       "id": 40,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, 0.38115,
@@ -138,7 +138,7 @@
     {
       "id": 41,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         1.0, 0.0, 0.0, 0.49615,
@@ -150,7 +150,7 @@
     {
       "id": 42,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, 0.49615,
@@ -162,7 +162,7 @@
     {
       "id": 43,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, 0.38115,
@@ -174,7 +174,7 @@
     {
       "id": 44,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, 0.26615,
@@ -186,7 +186,7 @@
     {
       "id": 45,
       "family": "apriltag3_36h11_classic",
-      "size": 101.6,
+      "size": 82.5,
       "unique": 1,
       "transform": [
         -1.0, 0.0, 0.0, 0.15115,
