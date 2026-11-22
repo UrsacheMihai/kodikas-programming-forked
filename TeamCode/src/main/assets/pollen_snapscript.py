@@ -373,7 +373,7 @@ def runPipeline(image, llrobot):
         if not projected_ok or dx_fwd_m <= MIN_VALID_FORWARD_M or dx_fwd_m > MAX_FORWARD_DIST_M:
             continue
 
-        if False and field_filter_active:
+        if field_filter_active:
             ball_x = pose_x_m + (dx_fwd_m * cos_h - dy_left_m * sin_h)
             ball_y = pose_y_m + (dx_fwd_m * sin_h + dy_left_m * cos_h)
             if (
