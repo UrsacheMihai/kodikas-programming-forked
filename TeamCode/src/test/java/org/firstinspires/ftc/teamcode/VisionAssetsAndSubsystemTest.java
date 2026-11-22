@@ -26,11 +26,14 @@ public final class VisionAssetsAndSubsystemTest {
     private static final String ASSETS_DIR_LOCAL = "src/main/assets";
     private static final String ASSETS_DIR_ROOT = "TeamCode/src/main/assets";
     private static final String VPR_FILE_NAME = "Pollen_Detection.vpr";
+    private static final String APRILTAG_VPR_FILE_NAME = "AprilTag_Horizon.vpr";
     private static final String SNAPSCRIPT_FILE_NAME = "pollen_snapscript.py";
 
     private static final String EXPECTED_BOT_TYPE = "mecanum";
-    private static final String EXPECTED_PIPELINE_TYPE = "pipe_color";
+    private static final String EXPECTED_PIPELINE_TYPE = "pipe_python";
+    private static final String EXPECTED_APRILTAG_PIPELINE_TYPE = "pipe_fiducial";
     private static final String EXPECTED_PIPELINE_DESC = "Pollen_Detection";
+    private static final String EXPECTED_APRILTAG_DESC = "AprilTag_Horizon";
     private static final String EXPECTED_FIDUCIAL_BACKEND = "umich";
     private static final String EXPECTED_FIDUCIAL_TYPE = "aprilClassic36h11";
     private static final String EXPECTED_FIDUCIAL_VIS_MODE = "3dtargposebotspace";
@@ -65,7 +68,7 @@ public final class VisionAssetsAndSubsystemTest {
     private static final double EXPECTED_BLUE_BALANCE = 2150.0;
     private static final double EXPECTED_LCGAIN = 34.0;
     private static final double EXPECTED_QUALITY_FOCUS = 0.3;
-    private static final double EXPECTED_FIDUCIAL_SIZE = 101.6;
+    private static final double EXPECTED_FIDUCIAL_SIZE = 82.5;
     private static final double EXPECTED_FIDUCIAL_QUALITY = 2.0;
     private static final double EXPECTED_TV_CONF = 0.5;
     private static final double EXPECTED_MARGIN_TV = 0.2;
@@ -160,6 +163,7 @@ public final class VisionAssetsAndSubsystemTest {
         assertEquals(EXPECTED_LCGAIN, json.get("lcgain").getAsDouble(), EPSILON);
         assertEquals(EXPECTED_ZERO_INT, json.get("black_level").getAsInt());
         assertEquals(EXPECTED_ONE_INT, json.get("pipeline_led_enabled").getAsInt());
+        assertEquals(EXPECTED_ONE_INT, json.get("send_json").getAsInt());
         assertEquals(EXPECTED_LED_POWER, json.get("pipeline_led_power").getAsInt());
         assertEquals(EXPECTED_ZERO_INT, json.get("pipeline_res").getAsInt());
         assertEquals(EXPECTED_ONE_INT, json.get("flicker").getAsInt());
@@ -220,7 +224,7 @@ public final class VisionAssetsAndSubsystemTest {
                 EXPECTED_FIDUCIAL_QUALITY,
                 json.get("fiducial_qualitythreshold").getAsDouble(),
                 EPSILON);
-        assertEquals(EXPECTED_ONE_INT, json.get("fiducial_skip3d").getAsInt());
+        assertEquals(EXPECTED_ZERO_INT, json.get("fiducial_skip3d").getAsInt());
         assertEquals(EXPECTED_FIDUCIAL_VIS_MODE, json.get("fiducial_vis_mode").getAsString());
         assertEquals(EXPECTED_DETECTOR_CONF, json.get("detector_conf").getAsDouble(), EPSILON);
         assertEquals(EXPECTED_RUNTIME_CPU, json.get("detector_runtime").getAsString());
@@ -231,6 +235,19 @@ public final class VisionAssetsAndSubsystemTest {
                 json.get("zsclassifier_conf").getAsDouble(),
                 EPSILON);
         assertEquals(EXPECTED_BARCODE_TYPE, json.get("barcode_type").getAsString());
+    }
+
+    @Test
+    public void aprilTagVprAssetParsesViaGsonAndMatchesHorizonRequirements() throws IOException {
+        File vprFile = resolveAssetFile(APRILTAG_VPR_FILE_NAME);
+        assertTrue(vprFile.exists());
+        String rawJson = new String(Files.readAllBytes(vprFile.toPath()), StandardCharsets.UTF_8);
+        JsonObject json = new Gson().fromJson(rawJson, JsonObject.class);
+        assertNotNull(json);
+        assertEquals(EXPECTED_VPR_KEY_COUNT, json.size());
+        assertEquals(EXPECTED_APRILTAG_DESC, json.get("desc").getAsString());
+        assertEquals(EXPECTED_APRILTAG_PIPELINE_TYPE, json.get("pipeline_type").getAsString());
+        assertEquals(EXPECTED_FIDUCIAL_SIZE, json.get("fiducial_size").getAsDouble(), EPSILON);
     }
 
     @Test
@@ -253,6 +270,9 @@ public final class VisionAssetsAndSubsystemTest {
         assertTrue(source.contains("rz = sin_p + cos_p * tan_ay"));
         assertTrue(source.contains("np.percentile"));
         assertTrue(source.contains("llpython = ["));
+        assertTrue(source.contains("LLROBOT_MIN_FIELD_FILTER_LEN = 12"));
+        assertTrue(source.contains("HIVE_CANOPY_MIN_X_M = 1.1205"));
+        assertTrue(source.contains("ALLIANCE_MIDLINE_X_M = 1.82875"));
 
         double halfW = TEST_IMAGE_WIDTH * HALF;
         double halfH = TEST_IMAGE_HEIGHT * HALF;
