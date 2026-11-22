@@ -95,6 +95,9 @@ public final class DeadWheelSpinCalibrator {
     /** Default maximum allowed static IMU drift over 10 seconds (0.5 degrees in radians). */
     public static final double DEFAULT_MAX_ALLOWED_IMU_DRIFT_RAD = Math.toRadians(0.50);
 
+    /** Default maximum allowed static IMU heading RMS noise floor (0.25 degrees in radians). */
+    public static final double DEFAULT_MAX_ALLOWED_IMU_RMS_NOISE_RAD = Math.toRadians(0.25);
+
     private final double[] deltaThetaRad = new double[MAX_SAMPLES];
     private final double[] negDeltaSx = new double[MAX_SAMPLES];
     private final double[] deltaSy = new double[MAX_SAMPLES];
@@ -106,6 +109,7 @@ public final class DeadWheelSpinCalibrator {
     private int imuSampleCount = 0;
 
     private double maxAllowedImuDriftRad = DEFAULT_MAX_ALLOWED_IMU_DRIFT_RAD;
+    private double maxAllowedImuRmsNoiseRad = DEFAULT_MAX_ALLOWED_IMU_RMS_NOISE_RAD;
     private final SpinCalibrationResult result = new SpinCalibrationResult();
 
     /** Constructs a pre-allocated dead-wheel spin and IMU calibrator. */
@@ -114,16 +118,26 @@ public final class DeadWheelSpinCalibrator {
 
     /** Resets all recorded spin and IMU buffers. */
     public void reset() {
-        spinSampleCount = 0;
-        imuSampleCount = 0;
+        resetSpinSamplesOnly();
+        resetImuSamplesOnly();
         result.polarityValid = false;
+    }
+
+    /** Resets only the spin regression sample buffer without clearing polarity or IMU audit state. */
+    public void resetSpinSamplesOnly() {
+        spinSampleCount = 0;
         result.regressionPassed = false;
-        result.imuAuditPassed = false;
         result.sampleCount = 0;
         result.r2Forward = 0.0;
         result.r2Strafe = 0.0;
         result.yFwdOffset = 0.0;
         result.xStrafeOffset = 0.0;
+    }
+
+    /** Resets only the static IMU audit sample buffer without clearing polarity or spin regression state. */
+    public void resetImuSamplesOnly() {
+        imuSampleCount = 0;
+        result.imuAuditPassed = false;
         result.imuTotalDriftRad = 0.0;
         result.imuDriftRateRadPerSec = 0.0;
         result.imuRmsNoiseRad = 0.0;
@@ -170,14 +184,21 @@ public final class DeadWheelSpinCalibrator {
      * @return {@code true} if the sample was recorded
      */
     public boolean recordSpinSample(double deltaHeadingRad, double deltaSx, double deltaSy) {
-        if (spinSampleCount >= MAX_SAMPLES) {
-            return false;
-        }
         if (!Double.isFinite(deltaHeadingRad) || !Double.isFinite(deltaSx) || !Double.isFinite(deltaSy)) {
             return false;
         }
         if (Math.abs(deltaHeadingRad) < 1.0e-4) {
             return false;
+        }
+        if (spinSampleCount >= MAX_SAMPLES) {
+            int compacted = 0;
+            for (int i = 0; i < spinSampleCount; i += 2) {
+                deltaThetaRad[compacted] = deltaThetaRad[i];
+                negDeltaSx[compacted] = negDeltaSx[i];
+                this.deltaSy[compacted] = this.deltaSy[i];
+                compacted++;
+            }
+            spinSampleCount = compacted;
         }
         deltaThetaRad[spinSampleCount] = deltaHeadingRad;
         negDeltaSx[spinSampleCount] = -deltaSx;
@@ -188,7 +209,8 @@ public final class DeadWheelSpinCalibrator {
 
     /**
      * Solves the through-origin Ordinary Least Squares (OLS) regression for \(y_{\text{fwd}}\)
-     * and \(x_{\text{strafe}}\) and evaluates \(R^2_x, R^2_y > 0.999\).
+     * and \(x_{\text{strafe}}\) and evaluates \(R^2_x, R^2_y > 0.999\) (with a low-RMS residual
+     * fallback for near-centerline pods where total displacement variance is small).
      *
      * @return pre-allocated {@link SpinCalibrationResult} populated with the solved offsets and \(R^2\) metrics
      */
@@ -205,27 +227,58 @@ public final class DeadWheelSpinCalibrator {
         double xStrafe = MathUtil.olsSlopeThroughOrigin(deltaThetaRad, deltaSy, spinSampleCount);
         double r2Str = MathUtil.olsR2ThroughOrigin(deltaThetaRad, deltaSy, spinSampleCount, xStrafe);
 
+        double sumSqErrFwd = 0.0;
+        double sumSqErrStr = 0.0;
+        double maxAbsTheta = 0.0;
+        for (int i = 0; i < spinSampleCount; i++) {
+            double th = deltaThetaRad[i];
+            if (Math.abs(th) > maxAbsTheta) {
+                maxAbsTheta = Math.abs(th);
+            }
+            double errF = negDeltaSx[i] - yFwd * th;
+            double errS = deltaSy[i] - xStrafe * th;
+            sumSqErrFwd += errF * errF;
+            sumSqErrStr += errS * errS;
+        }
+        double rmsFwdPerRad = Math.sqrt(sumSqErrFwd / spinSampleCount) / Math.max(1.0, maxAbsTheta);
+        double rmsStrPerRad = Math.sqrt(sumSqErrStr / spinSampleCount) / Math.max(1.0, maxAbsTheta);
+        boolean usingMillimeters = (Math.abs(yFwd) > 1.0 || Math.abs(xStrafe) > 1.0);
+        double nearCenterThreshold = usingMillimeters ? 15.0 : 0.015;
+        double lowRmsThreshold = usingMillimeters ? 1.5 : 0.0015;
+
+        boolean fwdOk = (r2Fwd > MIN_REQUIRED_R2)
+                || (Math.abs(yFwd) < nearCenterThreshold && rmsFwdPerRad <= lowRmsThreshold);
+        boolean strOk = (r2Str > MIN_REQUIRED_R2)
+                || (Math.abs(xStrafe) < nearCenterThreshold && rmsStrPerRad <= lowRmsThreshold);
+
         result.yFwdOffset = yFwd;
         result.xStrafeOffset = xStrafe;
         result.r2Forward = r2Fwd;
         result.r2Strafe = r2Str;
-        result.regressionPassed = (r2Fwd > MIN_REQUIRED_R2) && (r2Str > MIN_REQUIRED_R2);
+        result.regressionPassed = fwdOk && strOk;
         return result;
     }
 
     /**
      * Records a static IMU heading sample during the 10-second stationary drift audit.
+     * Automatically decimates existing samples by 2x if the buffer fills at high loop rates ({@code > 205 Hz}).
      *
      * @param timestampSeconds elapsed time in seconds since start of the audit
      * @param headingRad       measured unwrapped IMU heading in radians
      * @return {@code true} if the sample was recorded
      */
     public boolean recordStaticImuSample(double timestampSeconds, double headingRad) {
-        if (imuSampleCount >= MAX_SAMPLES) {
-            return false;
-        }
         if (!Double.isFinite(timestampSeconds) || !Double.isFinite(headingRad)) {
             return false;
+        }
+        if (imuSampleCount >= MAX_SAMPLES) {
+            int compacted = 0;
+            for (int i = 0; i < imuSampleCount; i += 2) {
+                imuTimeSec[compacted] = imuTimeSec[i];
+                imuHeadingRad[compacted] = imuHeadingRad[i];
+                compacted++;
+            }
+            imuSampleCount = compacted;
         }
         imuTimeSec[imuSampleCount] = timestampSeconds;
         imuHeadingRad[imuSampleCount] = headingRad;
@@ -287,5 +340,13 @@ public final class DeadWheelSpinCalibrator {
 
     public double getMaxAllowedImuDriftRad() {
         return maxAllowedImuDriftRad;
+    }
+
+    public void setMaxAllowedImuRmsNoiseRad(double maxAllowedImuRmsNoiseRad) {
+        this.maxAllowedImuRmsNoiseRad = Math.max(1.0e-5, maxAllowedImuRmsNoiseRad);
+    }
+
+    public double getMaxAllowedImuRmsNoiseRad() {
+        return maxAllowedImuRmsNoiseRad;
     }
 }
