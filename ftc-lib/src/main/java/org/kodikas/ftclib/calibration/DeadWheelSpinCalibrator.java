@@ -318,7 +318,8 @@ public final class DeadWheelSpinCalibrator {
         result.imuTotalDriftRad = totalDriftRad;
         result.imuDriftRateRadPerSec = driftSlopeRadPerSec;
         result.imuRmsNoiseRad = rmsNoiseRad;
-        result.imuAuditPassed = Math.abs(totalDriftRad) <= maxAllowedImuDriftRad;
+        result.imuAuditPassed = (Math.abs(totalDriftRad) <= maxAllowedImuDriftRad)
+                && (rmsNoiseRad <= maxAllowedImuRmsNoiseRad);
         return result;
     }
 
