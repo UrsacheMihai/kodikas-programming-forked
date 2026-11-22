@@ -58,6 +58,12 @@ public final class TurretAimCalibrator {
     /** Minimum required sightline observations (3 headings). */
     public static final int MIN_OBSERVATIONS = 3;
 
+    /** Minimum observation count required for automatic 3-parameter multi-distance pivot offset solving. */
+    public static final int MIN_MULTI_DISTANCE_OBSERVATIONS = 4;
+
+    /** Minimum distance spread (meters) required for automatic 3-parameter multi-distance pivot offset solving. */
+    public static final double MIN_MULTI_DISTANCE_SPREAD_M = 0.20;
+
     private final double[] robotHeadingsRad = new double[MAX_OBSERVATIONS];
     private final double[] servoPwms = new double[MAX_OBSERVATIONS];
     private final double[] targetDistancesMeters = new double[MAX_OBSERVATIONS];
@@ -67,6 +73,8 @@ public final class TurretAimCalibrator {
     private int observationCount = 0;
     private double programmedServoMaxDeg = SotmSolver.DEFAULT_SERVO_MAX_DEG;
     private double nominalGearRatio = SotmSolver.DEFAULT_GEAR_RATIO;
+    private double fixedTurretOffsetXMeters = -0.055;
+    private boolean solvePivotOffsetX = false;
 
     private final TurretCalibrationResult result = new TurretCalibrationResult();
 
@@ -149,51 +157,62 @@ public final class TurretAimCalibrator {
             return result;
         }
 
-        double nominalSpanRad = Math.toRadians(programmedServoMaxDeg / nominalGearRatio);
+        double solvedOffsetX;
+        boolean shouldSolveOffset = solvePivotOffsetX || hasMultiDistanceSpread();
+        if (!shouldSolveOffset) {
+            solvedOffsetX = fixedTurretOffsetXMeters;
+        } else {
+            double minX = -0.30;
+            double maxX = 0.30;
+            int gridSteps = 120;
+            double bestX = fixedTurretOffsetXMeters;
+            double bestCost = Double.POSITIVE_INFINITY;
+            double worstCost = 0.0;
 
-        // Coarse search + golden-section refinement over longitudinal turret pivot offset x_turret in [-0.30, +0.30] m
-        double minX = -0.30;
-        double maxX = 0.30;
-        int gridSteps = 120;
-        double bestX = 0.0;
-        double bestCost = Double.POSITIVE_INFINITY;
-
-        for (int i = 0; i <= gridSteps; i++) {
-            double candidateX = minX + (maxX - minX) * ((double) i / gridSteps);
-            double cost = evaluateCandidateCost(candidateX, nominalSpanRad);
-            if (cost < bestCost) {
-                bestCost = cost;
-                bestX = candidateX;
+            for (int i = 0; i <= gridSteps; i++) {
+                double candidateX = minX + (maxX - minX) * ((double) i / gridSteps);
+                double cost = evaluateCandidateCost(candidateX);
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestX = candidateX;
+                }
+                if (cost > worstCost) {
+                    worstCost = cost;
+                }
             }
-        }
 
-        double step = (maxX - minX) / gridSteps;
-        double left = Math.max(minX, bestX - step);
-        double right = Math.min(maxX, bestX + step);
-        double invPhi = 0.6180339887498949;
-
-        double x1 = right - invPhi * (right - left);
-        double x2 = left + invPhi * (right - left);
-        double f1 = evaluateCandidateCost(x1, nominalSpanRad);
-        double f2 = evaluateCandidateCost(x2, nominalSpanRad);
-
-        for (int iter = 0; iter < 40; iter++) {
-            if (f1 < f2) {
-                right = x2;
-                x2 = x1;
-                f2 = f1;
-                x1 = right - invPhi * (right - left);
-                f1 = evaluateCandidateCost(x1, nominalSpanRad);
+            if (worstCost - bestCost < 1.0e-8) {
+                solvedOffsetX = fixedTurretOffsetXMeters;
             } else {
-                left = x1;
-                x1 = x2;
-                f1 = f2;
-                x2 = left + invPhi * (right - left);
-                f2 = evaluateCandidateCost(x2, nominalSpanRad);
+                double step = (maxX - minX) / gridSteps;
+                double left = Math.max(minX, bestX - step);
+                double right = Math.min(maxX, bestX + step);
+                double invPhi = 0.6180339887498949;
+
+                double x1 = right - invPhi * (right - left);
+                double x2 = left + invPhi * (right - left);
+                double f1 = evaluateCandidateCost(x1);
+                double f2 = evaluateCandidateCost(x2);
+
+                for (int iter = 0; iter < 40; iter++) {
+                    if (f1 < f2) {
+                        right = x2;
+                        x2 = x1;
+                        f2 = f1;
+                        x1 = right - invPhi * (right - left);
+                        f1 = evaluateCandidateCost(x1);
+                    } else {
+                        left = x1;
+                        x1 = x2;
+                        f1 = f2;
+                        x2 = left + invPhi * (right - left);
+                        f2 = evaluateCandidateCost(x2);
+                    }
+                }
+                solvedOffsetX = 0.5 * (left + right);
             }
         }
 
-        double solvedOffsetX = 0.5 * (left + right);
         populateAnglesForOffset(solvedOffsetX);
         MathUtil.olsLinearInto(servoPwms, scratchAnglesRad, observationCount, scratchOls3);
 
@@ -232,6 +251,24 @@ public final class TurretAimCalibrator {
         return result;
     }
 
+    private boolean hasMultiDistanceSpread() {
+        if (observationCount < MIN_MULTI_DISTANCE_OBSERVATIONS) {
+            return false;
+        }
+        double minD = targetDistancesMeters[0];
+        double maxD = targetDistancesMeters[0];
+        for (int i = 1; i < observationCount; i++) {
+            double d = targetDistancesMeters[i];
+            if (d < minD) {
+                minD = d;
+            }
+            if (d > maxD) {
+                maxD = d;
+            }
+        }
+        return (maxD - minD) > MIN_MULTI_DISTANCE_SPREAD_M;
+    }
+
     private void populateAnglesForOffset(double candidateOffsetX) {
         for (int i = 0; i < observationCount; i++) {
             double d = targetDistancesMeters[i];
@@ -242,7 +279,7 @@ public final class TurretAimCalibrator {
         }
     }
 
-    private double evaluateCandidateCost(double candidateOffsetX, double nominalSpanRad) {
+    private double evaluateCandidateCost(double candidateOffsetX) {
         populateAnglesForOffset(candidateOffsetX);
         MathUtil.olsLinearInto(servoPwms, scratchAnglesRad, observationCount, scratchOls3);
         double slope = scratchOls3[0];
@@ -254,10 +291,25 @@ public final class TurretAimCalibrator {
             double err = scratchAnglesRad[i] - pred;
             sse += err * err;
         }
+        return sse;
+    }
 
-        // Weak scale regularizer breaks symmetry when only 3 symmetric headings (0, +theta, -theta) are provided
-        double scaleDiff = Math.abs(slope) - nominalSpanRad;
-        return sse + 1.0e-9 * (scaleDiff * scaleDiff);
+    public void setFixedTurretOffsetXMeters(double offsetXM) {
+        if (Double.isFinite(offsetXM)) {
+            this.fixedTurretOffsetXMeters = MathUtil.clamp(offsetXM, -0.35, 0.35);
+        }
+    }
+
+    public double getFixedTurretOffsetXMeters() {
+        return fixedTurretOffsetXMeters;
+    }
+
+    public void setSolvePivotOffsetX(boolean solveOffset) {
+        this.solvePivotOffsetX = solveOffset;
+    }
+
+    public boolean isSolvePivotOffsetX() {
+        return solvePivotOffsetX;
     }
 
     public TurretCalibrationResult getResult() {
