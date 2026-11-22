@@ -294,6 +294,7 @@ def runPipeline(image, llrobot):
         _active_h_min, _active_h_max, _active_s_min, _active_v_min = calibrate_hsv_from_patch(
             reticle_patch
         )
+        _last_override_tuple = None
         cv2.rectangle(image, (rx0, ry0), (rx1, ry1), RETICLE_COLOR_BGR, RETICLE_THICKNESS_PX)
 
     lower_hsv = np.array(
