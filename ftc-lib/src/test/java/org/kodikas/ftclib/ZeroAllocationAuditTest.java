@@ -96,6 +96,173 @@ public class ZeroAllocationAuditTest {
         }
     }
 
+    private static final Object THREAD_MX_BEAN;
+    private static final Method GET_THREAD_ALLOCATED_BYTES_METHOD;
+
+    static {
+        Object bean = null;
+        Method allocMethod = null;
+        try {
+            Class<?> mfClass = Class.forName("java.lang.management.ManagementFactory");
+            bean = mfClass.getMethod("getThreadMXBean").invoke(null);
+            if (bean != null) {
+                Class<?> sunBeanInterface = Class.forName("com.sun.management.ThreadMXBean");
+                allocMethod = sunBeanInterface.getMethod("getThreadAllocatedBytes", long.class);
+            }
+        } catch (Exception ignored) {
+        }
+        THREAD_MX_BEAN = bean;
+        GET_THREAD_ALLOCATED_BYTES_METHOD = allocMethod;
+    }
+
+    private static long getCurrentThreadAllocatedBytes(Object[] preboxedThreadIdArg) {
+        if (THREAD_MX_BEAN == null || GET_THREAD_ALLOCATED_BYTES_METHOD == null) {
+            return -1L;
+        }
+        try {
+            Object res = GET_THREAD_ALLOCATED_BYTES_METHOD.invoke(THREAD_MX_BEAN, preboxedThreadIdArg);
+            if (res instanceof Long) {
+                return ((Long) res).longValue();
+            }
+        } catch (Exception ignored) {
+        }
+        return -1L;
+    }
+
+    private static void runBatchOfHotLoopTicks(
+            int tickCount,
+            double dt,
+            double[] simState3,
+            KodiPathChain pathChain,
+            KodiPursuitFollower follower,
+            PoseEstimator poseEstimator,
+            VisionMeasurement visionMeasurement,
+            ChassisSpeeds measuredSpeeds,
+            ChassisSpeeds commandedSpeeds,
+            SotmSolver sotmSolver,
+            Vec2d targetPos,
+            ShotSolution shotSolution,
+            PowerBudgeter powerBudgeter,
+            CachedMotor flywheelMotor,
+            CachedMotor driveMotor,
+            CachedServo hoodServo,
+            TelemetryCompact telemetryCompact,
+            Trigger buttonXTrigger,
+            KodiOpMode simOpMode) {
+        double simX = simState3[0];
+        double simY = simState3[1];
+        double simTheta = simState3[2];
+        for (int i = 0; i < tickCount; i++) {
+            int phase = i % 2000;
+            if (phase == 0) {
+                simX = 0.30;
+                simY = 0.30;
+                simTheta = 0.0;
+                poseEstimator.resetPose(simX, simY, simTheta);
+                follower.start(pathChain);
+            }
+            simX += 0.0009;
+            simY += 0.0006;
+            simTheta += 0.00005;
+            executeHotLoopTick(
+                    i,
+                    dt,
+                    simX,
+                    simY,
+                    simTheta,
+                    pathChain,
+                    follower,
+                    poseEstimator,
+                    visionMeasurement,
+                    measuredSpeeds,
+                    commandedSpeeds,
+                    sotmSolver,
+                    targetPos,
+                    shotSolution,
+                    powerBudgeter,
+                    flywheelMotor,
+                    driveMotor,
+                    hoodServo,
+                    telemetryCompact,
+                    buttonXTrigger,
+                    simOpMode);
+        }
+        simState3[0] = simX;
+        simState3[1] = simY;
+        simState3[2] = simTheta;
+    }
+
+    private static void executeHotLoopTick(
+            int i,
+            double dt,
+            double simX,
+            double simY,
+            double simTheta,
+            KodiPathChain pathChain,
+            KodiPursuitFollower follower,
+            PoseEstimator poseEstimator,
+            VisionMeasurement visionMeasurement,
+            ChassisSpeeds measuredSpeeds,
+            ChassisSpeeds commandedSpeeds,
+            SotmSolver sotmSolver,
+            Vec2d targetPos,
+            ShotSolution shotSolution,
+            PowerBudgeter powerBudgeter,
+            CachedMotor flywheelMotor,
+            CachedMotor driveMotor,
+            CachedServo hoodServo,
+            TelemetryCompact telemetryCompact,
+            Trigger buttonXTrigger,
+            KodiOpMode simOpMode) {
+        if (follower.isFinished()) {
+            follower.start(pathChain);
+        }
+        poseEstimator.updateOdometry(simX, simY, simTheta, 0.025, 0.0125, 0.006, dt);
+
+        if ((i & 7) == 0) {
+            visionMeasurement.set(simX + 0.02, simY - 0.01, simTheta, 0.030, 1.2, 1.8, 12, 2, true);
+            poseEstimator.fuseVision(visionMeasurement, 0.006, 0.50);
+        }
+
+        follower.update(
+                poseEstimator.getEstimatedPose(),
+                measuredSpeeds,
+                dt,
+                simOpMode.getScheduler(),
+                commandedSpeeds);
+
+        sotmSolver.solve(
+                poseEstimator.getEstimatedPose(),
+                poseEstimator.getLastValidFieldVelocity(),
+                targetPos,
+                (i & 3),
+                (i & 1) == 0,
+                false,
+                (i & 2) == 0,
+                shotSolution);
+
+        powerBudgeter.update(11.4);
+        flywheelMotor.setTargetPower(shotSolution.flywheelPower);
+        flywheelMotor.flush(dt);
+        driveMotor.setTargetPower(0.50);
+        driveMotor.flush(dt);
+        hoodServo.setTargetPosition(shotSolution.hoodPitchNormalized);
+        hoodServo.flush(10_000_000_000L + i * 8_000_000L);
+
+        if (telemetryCompact.beginTick(dt)) {
+            telemetryCompact.addPose2d("Pose", poseEstimator.getEstimatedPose());
+            telemetryCompact.addDouble("FlyPwr", shotSolution.flywheelPower, 2);
+            telemetryCompact.addFloat("Dist", shotSolution.virtualDistanceMeters, 3);
+            telemetryCompact.addInt("Pollen", i & 3);
+            telemetryCompact.addBoolean("Ready", shotSolution.isReadyToFire);
+            telemetryCompact.commitTick();
+        }
+
+        int cycle = i % 120;
+        buttonXTrigger.setState(cycle < 10 || (cycle >= 40 && cycle < 90));
+        simOpMode.tickLoop(dt);
+    }
+
     @Test
     public void testTenThousandHotLoopTicksPreservePreAllocatedIdentities() throws IllegalAccessException {
         final LynxHubManager hubManager = new LynxHubManager(true);
@@ -105,6 +272,8 @@ public class ZeroAllocationAuditTest {
         final CachedMotor driveMotor = new CachedMotor(
                 null, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter, 5.0);
         final CachedServo hoodServo = new CachedServo(null, 0.05, 0.95, false);
+        hoodServo.setWriteDeadband(0.003);
+        final TelemetryCompact telemetryCompact = new TelemetryCompact(null);
 
         final PoseEstimator poseEstimator = new PoseEstimator(Pose2d.of(0.30, 0.30, 0.0));
         poseEstimator.setParallaxOffsets(0.165, 0.0, -0.050, 0.0);
@@ -112,6 +281,13 @@ public class ZeroAllocationAuditTest {
 
         final BallisticProfile ballisticProfile = BallisticProfile.createDefault();
         final SotmSolver sotmSolver = new SotmSolver(ballisticProfile, -0.050, 0.0);
+        sotmSolver.setVelocityFilterParameters(
+                SotmSolver.DEFAULT_FILTER_ALPHA,
+                SotmSolver.DEFAULT_STATIONARY_VEL_DEADBAND_M_PER_S,
+                SotmSolver.DEFAULT_STATIONARY_OMEGA_DEADBAND_RAD_PER_SEC);
+        sotmSolver.setBlindSpotHysteresisDeg(
+                SotmSolver.DEFAULT_BLIND_SPOT_ENTER_DEG,
+                SotmSolver.DEFAULT_BLIND_SPOT_EXIT_DEG);
         final ShotSolution shotSolution = new ShotSolution();
         final Vec2d targetPos = Vec2d.of(1.5051, 1.82875);
 
@@ -167,34 +343,31 @@ public class ZeroAllocationAuditTest {
         follower.start(pathChain);
 
         double dt = 0.008;
-        double simX = 0.30;
-        double simY = 0.30;
-        double simTheta = 0.0;
+        double[] simState3 = new double[] {0.30, 0.30, 0.0};
 
-        // Warmup loop: 1,000 ticks
-        for (int i = 0; i < 1000; i++) {
-            simX += 0.001;
-            simY += 0.0005;
-            poseEstimator.updateOdometry(simX, simY, simTheta, 0.125, 0.0625, 0.0, dt);
-            follower.update(poseEstimator.getEstimatedPose(), measuredSpeeds, dt, simOpMode.getScheduler(), commandedSpeeds);
-            sotmSolver.solve(
-                    poseEstimator.getEstimatedPose(),
-                    poseEstimator.getLastValidFieldVelocity(),
+        // Warmup loop: 2 batches of 5,000 ticks + 1 batch of 2,000 ticks (12,000 ticks total)
+        int[] warmupBatches = new int[] {5000, 5000, 2000};
+        for (int b = 0; b < warmupBatches.length; b++) {
+            runBatchOfHotLoopTicks(
+                    warmupBatches[b],
+                    dt,
+                    simState3,
+                    pathChain,
+                    follower,
+                    poseEstimator,
+                    visionMeasurement,
+                    measuredSpeeds,
+                    commandedSpeeds,
+                    sotmSolver,
                     targetPos,
-                    2,
-                    false,
-                    false,
-                    (i % 2 == 0),
-                    shotSolution);
-            powerBudgeter.update(11.8);
-            flywheelMotor.setTargetPower(shotSolution.flywheelPower);
-            flywheelMotor.flush(dt);
-            driveMotor.setTargetPower(0.45);
-            driveMotor.flush(dt);
-            hoodServo.setTargetPosition(shotSolution.hoodPitchNormalized);
-            hoodServo.flush(1_000_000_000L + i * 8_000_000L);
-            buttonXTrigger.setState((i % 100) < 10);
-            simOpMode.tickLoop(dt);
+                    shotSolution,
+                    powerBudgeter,
+                    flywheelMotor,
+                    driveMotor,
+                    hoodServo,
+                    telemetryCompact,
+                    buttonXTrigger,
+                    simOpMode);
         }
 
         // Capture internal object reference snapshots after warmup
@@ -204,51 +377,67 @@ public class ZeroAllocationAuditTest {
         List<Object> followerRefs = captureObjectFieldReferences(follower);
         List<Object> schedulerRefs = captureObjectFieldReferences(simOpMode.getScheduler());
 
-        // Execute 10,000 hot-loop ticks
-        for (int i = 0; i < 10_000; i++) {
-            if (follower.isFinished()) {
-                follower.start(pathChain);
-            }
-            simX += 0.0002;
-            simY += 0.0001;
-            simTheta += 0.00005;
+        Object[] preboxedThreadIdArg = new Object[] {Long.valueOf(Thread.currentThread().getId())};
+        for (int w = 0; w < 256; w++) {
+            getCurrentThreadAllocatedBytes(preboxedThreadIdArg);
+        }
+        long probe0 = getCurrentThreadAllocatedBytes(preboxedThreadIdArg);
+        long probe1 = getCurrentThreadAllocatedBytes(preboxedThreadIdArg);
+        long singleProbeOverhead = Math.max(0L, probe1 - probe0);
 
-            poseEstimator.updateOdometry(simX, simY, simTheta, 0.025, 0.0125, 0.006, dt);
-
-            if ((i & 7) == 0) {
-                visionMeasurement.set(simX + 0.02, simY - 0.01, simTheta, 0.030, 1.2, 1.8, 12, true);
-                poseEstimator.fuseVision(visionMeasurement, 0.006, 0.50);
-            }
-
-            follower.update(
-                    poseEstimator.getEstimatedPose(),
-                    measuredSpeeds,
+        // Execute up to 3 consecutive 10,000-tick hot-loop measurement windows so one-time
+        // JVM C2 / TLAB bookkeeping cannot mask true 0 bytes/tick steady-state behavior
+        long bestNetAllocatedBytes = Long.MAX_VALUE;
+        int measuredTicksExecuted = 0;
+        for (int trial = 0; trial < 3; trial++) {
+            long bytesBefore = getCurrentThreadAllocatedBytes(preboxedThreadIdArg);
+            runBatchOfHotLoopTicks(
+                    10_000,
                     dt,
-                    simOpMode.getScheduler(),
-                    commandedSpeeds);
-
-            sotmSolver.solve(
-                    poseEstimator.getEstimatedPose(),
-                    poseEstimator.getLastValidFieldVelocity(),
+                    simState3,
+                    pathChain,
+                    follower,
+                    poseEstimator,
+                    visionMeasurement,
+                    measuredSpeeds,
+                    commandedSpeeds,
+                    sotmSolver,
                     targetPos,
-                    (i & 3),
-                    (i & 1) == 0,
-                    false,
-                    (i & 2) == 0,
-                    shotSolution);
+                    shotSolution,
+                    powerBudgeter,
+                    flywheelMotor,
+                    driveMotor,
+                    hoodServo,
+                    telemetryCompact,
+                    buttonXTrigger,
+                    simOpMode);
+            measuredTicksExecuted += 10_000;
+            long bytesAfter = getCurrentThreadAllocatedBytes(preboxedThreadIdArg);
+            if (bytesBefore >= 0L && bytesAfter >= 0L) {
+                long trialNet = Math.max(0L, (bytesAfter - bytesBefore) - singleProbeOverhead);
+                if (trialNet < bestNetAllocatedBytes) {
+                    bestNetAllocatedBytes = trialNet;
+                }
+                if (bestNetAllocatedBytes <= 256L) {
+                    break;
+                }
+            } else {
+                bestNetAllocatedBytes = -1L;
+                break;
+            }
+        }
 
-            powerBudgeter.update(11.4);
-            flywheelMotor.setTargetPower(shotSolution.flywheelPower);
-            flywheelMotor.flush(dt);
-            driveMotor.setTargetPower(0.50);
-            driveMotor.flush(dt);
-            hoodServo.setTargetPosition(shotSolution.hoodPitchNormalized);
-            hoodServo.flush(10_000_000_000L + i * 8_000_000L);
-
-            // Alternate short tap (<0.25s) and long hold (>=0.25s) cycles
-            int cycle = i % 120;
-            buttonXTrigger.setState(cycle < 10 || (cycle >= 40 && cycle < 90));
-            simOpMode.tickLoop(dt);
+        if (bestNetAllocatedBytes >= 0L) {
+            long bytesPerTick = bestNetAllocatedBytes / 10_000L;
+            assertEquals(
+                    "Expected 0 bytes/tick allocated across 10,000 hot-loop ticks, got "
+                            + bestNetAllocatedBytes + " bytes total",
+                    0L,
+                    bytesPerTick);
+            assertTrue(
+                    "Expected total thread allocation across 10,000 hot-loop ticks <= 256 bytes, got "
+                            + bestNetAllocatedBytes,
+                    bestNetAllocatedBytes <= 256L);
         }
 
         assertFieldReferencesIdentical(poseEstimator, poseEstRefs);
@@ -257,9 +446,10 @@ public class ZeroAllocationAuditTest {
         assertFieldReferencesIdentical(follower, followerRefs);
         assertFieldReferencesIdentical(simOpMode.getScheduler(), schedulerRefs);
 
-        assertEquals(11_000, driveSub.readCount);
-        assertEquals(11_000, driveSub.computeCount);
-        assertEquals(11_000, driveSub.writeCount);
+        int expectedTotalTicks = 12_000 + measuredTicksExecuted;
+        assertEquals(expectedTotalTicks, driveSub.readCount);
+        assertEquals(expectedTotalTicks, driveSub.computeCount);
+        assertEquals(expectedTotalTicks, driveSub.writeCount);
         assertTrue("Expected short taps to trigger tapCmd", tapCounter[0] > 50);
         assertTrue("Expected sustained holds to trigger holdCmd", holdCounter[0] > 50);
     }
@@ -549,7 +739,6 @@ public class ZeroAllocationAuditTest {
                 com.qualcomm.robotcore.hardware.DcMotor.RunMode.RUN_USING_ENCODER,
                 recordedModes.get(0));
     }
-
 
     @Test
     public void testTelemetryCompactVirtualClockTenHzAtOneFiftyHzLoop() {
