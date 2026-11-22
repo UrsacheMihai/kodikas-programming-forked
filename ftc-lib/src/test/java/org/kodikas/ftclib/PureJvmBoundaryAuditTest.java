@@ -4,10 +4,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -71,6 +72,21 @@ public class PureJvmBoundaryAuditTest {
         }
     }
 
+    private static String readUtf8File(File file) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[4096];
+        FileInputStream in = new FileInputStream(file);
+        try {
+            int n;
+            while ((n = in.read(chunk)) != -1) {
+                buffer.write(chunk, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+    }
+
     @Test
     public void testPureJvmPackagesContainZeroSdkOrAndroidImports() throws IOException {
         File root = locateFtcLibSourceRoot();
@@ -87,7 +103,7 @@ public class PureJvmBoundaryAuditTest {
 
             for (int i = 0; i < javaFiles.size(); i++) {
                 File file = javaFiles.get(i);
-                String source = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+                String source = readUtf8File(file);
 
                 for (int t = 0; t < FORBIDDEN_SDK_TOKENS.length; t++) {
                     String forbidden = FORBIDDEN_SDK_TOKENS[t];
@@ -124,7 +140,7 @@ public class PureJvmBoundaryAuditTest {
 
         for (int i = 0; i < javaFiles.size(); i++) {
             File file = javaFiles.get(i);
-            String source = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String source = readUtf8File(file);
             for (int s = 0; s < FORBIDDEN_SEASON_TOKENS.length; s++) {
                 String forbiddenSeason = FORBIDDEN_SEASON_TOKENS[s];
                 assertFalse(
