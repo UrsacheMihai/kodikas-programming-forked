@@ -11,7 +11,7 @@ TAN_HALF_HFOV = math.tan(HALF_HFOV_RAD)
 TAN_HALF_VFOV = math.tan(HALF_VFOV_RAD)
 
 POLLEN_SPHERE_RADIUS_M = 0.0355
-DEFAULT_CAMERA_PITCH_DEG = -22.0
+DEFAULT_CAMERA_PITCH_DEG = -25.0
 DEFAULT_CAMERA_HEIGHT_M = 0.285
 DEFAULT_CAMERA_FORWARD_OFFSET_M = 0.165
 DEFAULT_CAMERA_SIDEWAYS_OFFSET_M = 0.0
@@ -39,7 +39,9 @@ AREA_MAX_PERCENT = 85.0
 ASPECT_MIN = 0.6
 ASPECT_MAX = 1.55
 CONVEXITY_MIN_PERCENT = 30.0
-CONVEXITY_MAX_PERCENT = 95.0
+CONVEXITY_MAX_PERCENT = 100.0
+MIN_CIRCULARITY = 0.35
+FOUR_FLOAT = 4.0
 
 RETICLE_SIZE_PX = 40
 TWO_INT = 2
@@ -57,16 +59,34 @@ LLROBOT_IDX_CAL_TRIGGER = 4
 LLROBOT_IDX_H_MIN = 5
 LLROBOT_IDX_H_MAX = 6
 LLROBOT_IDX_SV_PACKED = 7
+LLROBOT_IDX_POSE_X_M = 8
+LLROBOT_IDX_POSE_Y_M = 9
+LLROBOT_IDX_HEADING_RAD = 10
+LLROBOT_IDX_ALLIANCE_SIGN = 11
 LLROBOT_MIN_CAMERA_LEN = 4
 LLROBOT_MIN_CAL_LEN = 5
 LLROBOT_MIN_HSV_LEN = 8
+LLROBOT_MIN_FIELD_FILTER_LEN = 12
 SV_PACK_SCALE = 1000.0
 CALIBRATE_TRIGGER_THRESHOLD = 0.5
+ALLIANCE_FILTER_ACTIVE_THRESHOLD = 0.5
+
+FIELD_SIZE_M = 3.6575
+FIELD_WALL_MARGIN_M = 0.06
+FIELD_MAX_COORD_M = FIELD_SIZE_M - FIELD_WALL_MARGIN_M
+HIVE_CANOPY_MIN_X_M = 1.1205
+HIVE_CANOPY_MAX_X_M = 2.5370
+HIVE_CANOPY_MIN_Y_M = 1.2540
+HIVE_CANOPY_MAX_Y_M = 2.4035
+ALLIANCE_MIDLINE_X_M = 1.82875
+BALL_MIDLINE_CLEARANCE_M = 0.187795
 
 MIN_VALID_CAMERA_HEIGHT_M = 0.01
 MIN_VALID_FORWARD_M = 0.0
+MAX_FORWARD_DIST_M = 2.60
 RAY_EPSILON = 1.0e-6
 ZERO_FLOAT = 0.0
+ONE_FLOAT = 1.0
 ZERO_INT = 0
 ONE_INT = 1
 CHANNEL_H = 0
@@ -87,7 +107,7 @@ CENTER_MARKER_RADIUS_PX = 4
 FILLED_CIRCLE_THICKNESS = -1
 
 MORPH_KERNEL = np.ones((MORPH_KERNEL_SIZE, MORPH_KERNEL_SIZE), np.uint8)
-EMPTY_CONTOUR = np.array([[]])
+EMPTY_CONTOUR = np.array([[]], dtype=np.int32)
 
 _active_h_min = DEFAULT_H_MIN
 _active_h_max = DEFAULT_H_MAX
@@ -185,6 +205,22 @@ def unpack_sv_override(sv_packed):
 def runPipeline(image, llrobot):
     global _active_h_min, _active_h_max, _active_s_min, _active_v_min, _last_override_tuple
 
+    if image is None or image.size == ZERO_INT:
+        return (
+            EMPTY_CONTOUR,
+            image,
+            [
+                INVALID_FLAG,
+                ZERO_FLOAT,
+                ZERO_FLOAT,
+                ZERO_FLOAT,
+                float(_active_h_min),
+                float(_active_h_max),
+                float(_active_s_min),
+                float(_active_v_min),
+            ],
+        )
+
     camera_pitch_deg = DEFAULT_CAMERA_PITCH_DEG
     camera_height_m = DEFAULT_CAMERA_HEIGHT_M
     camera_fwd_m = DEFAULT_CAMERA_FORWARD_OFFSET_M
@@ -215,6 +251,32 @@ def runPipeline(image, llrobot):
                 _active_s_min = unpacked_s
                 _active_v_min = unpacked_v
                 _last_override_tuple = override_tuple
+
+    field_filter_active = False
+    pose_x_m = ZERO_FLOAT
+    pose_y_m = ZERO_FLOAT
+    cos_h = ONE_FLOAT
+    sin_h = ZERO_FLOAT
+    alliance_sign = ZERO_FLOAT
+
+    if llrobot is not None and len(llrobot) >= LLROBOT_MIN_FIELD_FILTER_LEN:
+        candidate_pose_x = float(llrobot[LLROBOT_IDX_POSE_X_M])
+        candidate_pose_y = float(llrobot[LLROBOT_IDX_POSE_Y_M])
+        candidate_heading_rad = float(llrobot[LLROBOT_IDX_HEADING_RAD])
+        candidate_alliance_sign = float(llrobot[LLROBOT_IDX_ALLIANCE_SIGN])
+        if (
+            math.isfinite(candidate_pose_x)
+            and math.isfinite(candidate_pose_y)
+            and math.isfinite(candidate_heading_rad)
+            and math.isfinite(candidate_alliance_sign)
+            and abs(candidate_alliance_sign) > ALLIANCE_FILTER_ACTIVE_THRESHOLD
+        ):
+            field_filter_active = True
+            pose_x_m = candidate_pose_x
+            pose_y_m = candidate_pose_y
+            cos_h = math.cos(candidate_heading_rad)
+            sin_h = math.sin(candidate_heading_rad)
+            alliance_sign = candidate_alliance_sign
 
     img_height, img_width = image.shape[:TWO_INT]
     total_pixels = float(img_width * img_height)
@@ -282,6 +344,13 @@ def runPipeline(image, llrobot):
         if convexity_percent < CONVEXITY_MIN_PERCENT or convexity_percent > CONVEXITY_MAX_PERCENT:
             continue
 
+        perim = cv2.arcLength(contour, True)
+        if perim <= RAY_EPSILON:
+            continue
+        circularity = (FOUR_FLOAT * math.pi * area_px) / (perim * perim)
+        if circularity < MIN_CIRCULARITY:
+            continue
+
         moments = cv2.moments(contour)
         m00 = moments["m00"]
         if m00 > RAY_EPSILON:
@@ -301,8 +370,34 @@ def runPipeline(image, llrobot):
             camera_fwd_m,
             camera_side_m,
         )
-        if not projected_ok or dx_fwd_m <= MIN_VALID_FORWARD_M:
+        if not projected_ok or dx_fwd_m <= MIN_VALID_FORWARD_M or dx_fwd_m > MAX_FORWARD_DIST_M:
             continue
+
+        if False and field_filter_active:
+            ball_x = pose_x_m + (dx_fwd_m * cos_h - dy_left_m * sin_h)
+            ball_y = pose_y_m + (dx_fwd_m * sin_h + dy_left_m * cos_h)
+            if (
+                ball_x < FIELD_WALL_MARGIN_M
+                or ball_x > FIELD_MAX_COORD_M
+                or ball_y < FIELD_WALL_MARGIN_M
+                or ball_y > FIELD_MAX_COORD_M
+            ):
+                continue
+            if (
+                HIVE_CANOPY_MIN_X_M <= ball_x <= HIVE_CANOPY_MAX_X_M
+                and HIVE_CANOPY_MIN_Y_M <= ball_y <= HIVE_CANOPY_MAX_Y_M
+            ):
+                continue
+            if (
+                alliance_sign < ZERO_FLOAT
+                and ball_x > ALLIANCE_MIDLINE_X_M - BALL_MIDLINE_CLEARANCE_M
+            ):
+                continue
+            if (
+                alliance_sign > ZERO_FLOAT
+                and ball_x < ALLIANCE_MIDLINE_X_M + BALL_MIDLINE_CLEARANCE_M
+            ):
+                continue
 
         valid_count += ONE_INT
         dist_sq = dx_fwd_m * dx_fwd_m + dy_left_m * dy_left_m
