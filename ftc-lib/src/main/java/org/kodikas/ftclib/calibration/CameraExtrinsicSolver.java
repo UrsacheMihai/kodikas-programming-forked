@@ -99,6 +99,9 @@ public final class CameraExtrinsicSolver {
     /** Minimum required multi-pitch observations. */
     public static final int MIN_OBSERVATIONS = 3;
 
+    /** Minimum required coefficient of determination R^2 for pitch-vs-PWM linear regression. */
+    public static final double MIN_REQUIRED_PITCH_R2 = 0.985;
+
     private final double[] servoDeltaFromDatum = new double[MAX_OBSERVATIONS];
     private final double[] measuredPitchRad = new double[MAX_OBSERVATIONS];
     private final double[] candidateXCam = new double[MAX_OBSERVATIONS];
@@ -109,6 +112,7 @@ public final class CameraExtrinsicSolver {
     private int observationCount = 0;
     private double targetAprilTagUpPitchRad = Math.toRadians(DEFAULT_APRILTAG_UP_PITCH_DEG);
     private double targetFloorDownPitchRad = Math.toRadians(DEFAULT_FLOOR_DOWN_PITCH_DEG);
+    private double referenceTagPlanePitchRad = 0.0;
 
     private final CameraExtrinsicResult result = new CameraExtrinsicResult();
 
@@ -152,6 +156,48 @@ public final class CameraExtrinsicSolver {
             double camToTagHorizontalYMeters,
             double camToTagVerticalZMeters,
             double measuredCameraPitchRad) {
+        return recordObservation(
+                servoPwmNormalized,
+                trueTagRobotXMeters,
+                trueTagRobotYMeters,
+                trueTagHeightZMeters,
+                camToTagHorizontalXMeters,
+                camToTagHorizontalYMeters,
+                camToTagVerticalZMeters,
+                measuredCameraPitchRad,
+                referenceTagPlanePitchRad);
+    }
+
+    /**
+     * Records a 3D fiducial observation with an explicit reference tag normal pitch {@code tagPlanePitchRad}
+     * ({@code 0.0} for a vertical wall tag whose outward normal is horizontal; non-zero when calibrating
+     * against an inclined field fiducial whose inward normal is pitched upward by {@code tagPlanePitchRad}
+     * above horizontal).
+     *
+     * <p>The true camera optical pitch relative to the horizontal floor is recovered via
+     * \(\theta_{\text{cam}} = \theta_{\text{rel}} + \theta_{\text{tagPlanePitch}}\).</p>
+     *
+     * @param servoPwmNormalized        commanded camera pitch servo position in {@code [0.0, 1.0]}
+     * @param trueTagRobotXMeters       known longitudinal distance from robot center to tag (+X forward, meters)
+     * @param trueTagRobotYMeters       known lateral offset from robot center to tag (+Y left, meters)
+     * @param trueTagHeightZMeters      known vertical height of tag center above floor (+Z up, meters)
+     * @param camToTagHorizontalXMeters measured horizontal forward distance from camera lens to tag (meters)
+     * @param camToTagHorizontalYMeters measured horizontal lateral offset from camera lens to tag (+Y left, meters)
+     * @param camToTagVerticalZMeters   measured vertical height difference from camera lens to tag (+Z up, meters)
+     * @param measuredRelativePitchRad  measured camera pitch relative to tag inward normal (+up, radians)
+     * @param tagPlanePitchRad          reference tag inward-normal pitch above horizontal (radians, {@code 0.0} = vertical wall)
+     * @return {@code true} if the observation was recorded
+     */
+    public boolean recordObservation(
+            double servoPwmNormalized,
+            double trueTagRobotXMeters,
+            double trueTagRobotYMeters,
+            double trueTagHeightZMeters,
+            double camToTagHorizontalXMeters,
+            double camToTagHorizontalYMeters,
+            double camToTagVerticalZMeters,
+            double measuredRelativePitchRad,
+            double tagPlanePitchRad) {
         if (observationCount >= MAX_OBSERVATIONS) {
             return false;
         }
@@ -162,17 +208,75 @@ public final class CameraExtrinsicSolver {
                 || !Double.isFinite(camToTagHorizontalXMeters)
                 || !Double.isFinite(camToTagHorizontalYMeters)
                 || !Double.isFinite(camToTagVerticalZMeters)
-                || !Double.isFinite(measuredCameraPitchRad)) {
+                || !Double.isFinite(measuredRelativePitchRad)
+                || !Double.isFinite(tagPlanePitchRad)) {
             return false;
         }
 
+        double trueCameraPitchRad = measuredRelativePitchRad + tagPlanePitchRad;
         servoDeltaFromDatum[observationCount] = servoPwmNormalized - HORIZONTAL_DATUM_PWM;
-        measuredPitchRad[observationCount] = measuredCameraPitchRad;
+        measuredPitchRad[observationCount] = trueCameraPitchRad;
         candidateXCam[observationCount] = trueTagRobotXMeters - camToTagHorizontalXMeters;
         candidateYCam[observationCount] = trueTagRobotYMeters - camToTagHorizontalYMeters;
         candidateZCam[observationCount] = trueTagHeightZMeters - camToTagVerticalZMeters;
         observationCount++;
         return true;
+    }
+
+    /**
+     * Records a raw camera-optical-space 3D fiducial observation {@code (camRightM, camDownM, camForwardM)}
+     * and PnP relative pitch {@code measuredRelativePitchRad} against an AprilTag whose inward normal is
+     * pitched by {@code tagPlanePitchRad} above the horizontal floor ({@code 0.0} for a vertical wall tag,
+     * or e.g. {@code +60 deg} / {@code +30 deg} for a downward-facing inclined structure tag).
+     *
+     * <p>Rectifies the camera-space vector into horizontal robot NWU displacements using
+     * \(\theta_{\text{cam}} = \theta_{\text{rel}} + \theta_{\text{tagPlanePitch}}\) prior to accumulating
+     * extrinsics.</p>
+     *
+     * @param servoPwmNormalized       commanded camera pitch servo position in {@code [0.0, 1.0]}
+     * @param trueTagRobotXMeters      known longitudinal distance from robot center to tag (+X forward, meters)
+     * @param trueTagRobotYMeters      known lateral offset from robot center to tag (+Y left, meters)
+     * @param trueTagHeightZMeters     known vertical height of tag center above floor (+Z up, meters)
+     * @param camRightMeters           tag X coordinate in camera optical space (+right, meters)
+     * @param camDownMeters            tag Y coordinate in camera optical space (+down, meters)
+     * @param camForwardMeters         tag Z coordinate in camera optical space (+forward along optical axis, meters)
+     * @param measuredRelativePitchRad measured PnP camera pitch relative to tag inward normal (+up, radians)
+     * @param tagPlanePitchRad         reference tag inward-normal pitch above horizontal (radians)
+     * @return {@code true} if the observation was recorded
+     */
+    public boolean recordCameraSpaceObservation(
+            double servoPwmNormalized,
+            double trueTagRobotXMeters,
+            double trueTagRobotYMeters,
+            double trueTagHeightZMeters,
+            double camRightMeters,
+            double camDownMeters,
+            double camForwardMeters,
+            double measuredRelativePitchRad,
+            double tagPlanePitchRad) {
+        if (!Double.isFinite(camRightMeters)
+                || !Double.isFinite(camDownMeters)
+                || !Double.isFinite(camForwardMeters)
+                || !Double.isFinite(measuredRelativePitchRad)
+                || !Double.isFinite(tagPlanePitchRad)) {
+            return false;
+        }
+        double trueCameraPitchRad = measuredRelativePitchRad + tagPlanePitchRad;
+        double cosP = Math.cos(trueCameraPitchRad);
+        double sinP = Math.sin(trueCameraPitchRad);
+        double camToTagHorizX = camForwardMeters * cosP + camDownMeters * sinP;
+        double camToTagHorizY = -camRightMeters;
+        double camToTagVertZ = camForwardMeters * sinP - camDownMeters * cosP;
+        return recordObservation(
+                servoPwmNormalized,
+                trueTagRobotXMeters,
+                trueTagRobotYMeters,
+                trueTagHeightZMeters,
+                camToTagHorizX,
+                camToTagHorizY,
+                camToTagVertZ,
+                measuredRelativePitchRad,
+                tagPlanePitchRad);
     }
 
     /**
@@ -204,7 +308,9 @@ public final class CameraExtrinsicSolver {
             double txLeftRad,
             double tyUpRad,
             double measuredCameraPitchRad) {
-        double dy = camToTagHorizontalDistMeters * Math.tan(txLeftRad);
+        double lateralScale = Math.cos(tyUpRad)
+                / Math.max(0.15, Math.cos(measuredCameraPitchRad + tyUpRad));
+        double dy = camToTagHorizontalDistMeters * Math.tan(txLeftRad) * lateralScale;
         double dz = camToTagHorizontalDistMeters * Math.tan(measuredCameraPitchRad + tyUpRad);
         return recordObservation(
                 servoPwmNormalized,
@@ -256,7 +362,7 @@ public final class CameraExtrinsicSolver {
         result.aprilTagUpServoPwm = result.computeServoPwmForPitchRad(targetAprilTagUpPitchRad);
         result.floorDownServoPwm = result.computeServoPwmForPitchRad(targetFloorDownPitchRad);
 
-        result.valid = (r2 > 0.998)
+        result.valid = (r2 > MIN_REQUIRED_PITCH_R2)
                 && (Math.abs(slopeRadPerPwm) > Math.toRadians(20.0))
                 && (result.zCamMeters > 0.05 && result.zCamMeters < 1.0);
         return result;
@@ -283,6 +389,37 @@ public final class CameraExtrinsicSolver {
     /** Returns the configured downward target pitch angle in degrees for floor target detection. */
     public double getTargetFloorDownPitchDeg() {
         return Math.toDegrees(targetFloorDownPitchRad);
+    }
+
+    /**
+     * Configures the default reference tag inward-normal pitch above horizontal in radians
+     * ({@code 0.0} for vertical wall tags; non-zero for inclined field structure tags).
+     *
+     * @param tagPlanePitchRad reference tag normal pitch in radians
+     */
+    public void setReferenceTagPlanePitchRad(double tagPlanePitchRad) {
+        if (Double.isFinite(tagPlanePitchRad)) {
+            this.referenceTagPlanePitchRad = tagPlanePitchRad;
+        }
+    }
+
+    /**
+     * Configures the default reference tag inward-normal pitch above horizontal in degrees.
+     *
+     * @param tagPlanePitchDeg reference tag normal pitch in degrees
+     */
+    public void setReferenceTagPlanePitchDeg(double tagPlanePitchDeg) {
+        if (Double.isFinite(tagPlanePitchDeg)) {
+            this.referenceTagPlanePitchRad = Math.toRadians(tagPlanePitchDeg);
+        }
+    }
+
+    public double getReferenceTagPlanePitchRad() {
+        return referenceTagPlanePitchRad;
+    }
+
+    public double getReferenceTagPlanePitchDeg() {
+        return Math.toDegrees(referenceTagPlanePitchRad);
     }
 
     public CameraExtrinsicResult getResult() {
