@@ -406,11 +406,36 @@ public final class CalibrationDumpWriter {
         if (tempFile == null || targetFile == null || !tempFile.exists()) {
             return false;
         }
-        if (targetFile.exists() && !targetFile.delete()) {
-            return false;
+        if (tempFile.renameTo(targetFile)) {
+            return true;
         }
-        return tempFile.renameTo(targetFile);
+        File backupFile = new File(targetFile.getParentFile(), targetFile.getName() + BACKUP_FILE_SUFFIX);
+        if (backupFile.exists()) {
+            backupFile.delete();
+        }
+        boolean backedUp = false;
+        if (targetFile.exists()) {
+            backedUp = targetFile.renameTo(backupFile);
+            if (!backedUp) {
+                targetFile.delete();
+            }
+        }
+        boolean renamed = tempFile.renameTo(targetFile);
+        if (renamed) {
+            if (backupFile.exists()) {
+                backupFile.delete();
+            }
+            return true;
+        }
+        if (backedUp && backupFile.exists()) {
+            backupFile.renameTo(targetFile);
+        }
+        if (tempFile.exists()) {
+            tempFile.delete();
+        }
+        return false;
     }
+
     private static double[] copyArray(double[] src) {
         double[] dst = new double[src.length];
         System.arraycopy(src, ZERO_INDEX, dst, ZERO_INDEX, src.length);
