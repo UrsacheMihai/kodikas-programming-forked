@@ -14,7 +14,7 @@ public final class IntakeConfig {
 
     public static final double TRANSFER_STARTUP_SLEW_PER_SEC = 4.5;
     public static final double OUTTAKE_SLEW_PER_SEC = 0.0;
-    public static final DcMotorSimple.Direction TRANSFER_DIRECTION = DcMotorSimple.Direction.FORWARD;
+    public static final DcMotorSimple.Direction TRANSFER_DIRECTION = DcMotorSimple.Direction.REVERSE;
     public static final DcMotor.RunMode TRANSFER_RUN_MODE = DcMotor.RunMode.RUN_WITHOUT_ENCODER;
     public static final DcMotor.ZeroPowerBehavior TRANSFER_ZERO_POWER = DcMotor.ZeroPowerBehavior.FLOAT;
     public static final DcMotorSimple.Direction OUTTAKE_DIRECTION = DcMotorSimple.Direction.REVERSE;
@@ -29,15 +29,15 @@ public final class IntakeConfig {
 
     public static final double PLOW_PWM_MIN_US = 500.0;
     public static final double PLOW_PWM_MAX_US = 2500.0;
-    public static final double PLOW_DEPLOYED_US = 1370.0;
+    public static final double PLOW_DEPLOYED_US = 1630.0;
     public static final double PLOW_PARALLEL_US = 1500.0;
-    public static final double PLOW_STOWED_US = 1930.0;
-    public static final double PLOW_LIFTED_POSITION = 0.715;
+    public static final double PLOW_STOWED_US = 1070.0;
+    public static final double PLOW_LIFTED_POSITION = 0.285;
     public static final double PLOW_PARALLEL_POSITION = 0.500;
-    public static final double PLOW_DEPLOYED_POSITION = 0.435;
+    public static final double PLOW_DEPLOYED_POSITION = 0.565;
     public static final double PLOW_DEPLOY_ANGLE_DEG = 135.0;
-    public static final double PLOW_MIN_LIMIT = 0.400;
-    public static final double PLOW_MAX_LIMIT = 0.750;
+    public static final double PLOW_MIN_LIMIT = 0.020;
+    public static final double PLOW_MAX_LIMIT = 0.980;
     public static final boolean PLOW_REVERSED = false;
     public static final double PLOW_TRANSIT_WAIT_SEC = 0.32;
     public static final double SWEEP_BELT_SETTLE_SEC = 0.55;
