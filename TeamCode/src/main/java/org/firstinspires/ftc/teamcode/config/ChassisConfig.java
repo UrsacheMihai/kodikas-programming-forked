@@ -31,11 +31,23 @@ public final class ChassisConfig {
     public static final double CHASSIS_HEIGHT_M = CHASSIS_HEIGHT_MM / MM_PER_METER;
 
     public static final double MAX_DRIVETRAIN_RPM = 435.0;
+    public static final double DRIVETRAIN_ENCODER_TICKS_PER_REV = 384.5;
     public static final double WHEEL_DIAMETER_M = 0.096;
     public static final double TRACK_WIDTH_M = 0.250;
     public static final double WHEELBASE_M = 0.270;
     public static final double SECONDS_PER_MINUTE = 60.0;
     public static final double HALF = 0.5;
+    public static final double ONE_NORMALIZED = 1.0;
+    public static final double ZERO_NORMALIZED = 0.0;
+    public static final double DRIVETRAIN_KS_STATIC = 0.04;
+    public static final double DRIVETRAIN_STATIC_DEADBAND = 1.0e-4;
+    public static final double HALF_WIDTH_M = CHASSIS_WIDTH_M * HALF;
+    public static final double HALF_LENGTH_C1_M = LENGTH_C1_RETRACTED_M * HALF;
+    public static final double HALF_DIAG_C1_M = Math.hypot(HALF_LENGTH_C1_M, HALF_WIDTH_M);
+    public static final double C3_CENTER_FORWARD_SHIFT_M =
+            (LENGTH_C3_PLOW_DEPLOYED_TURRET_REST_M - LENGTH_C1_RETRACTED_M) * HALF;
+    public static final double C3_FRONT_REACH_M =
+            LENGTH_C3_PLOW_DEPLOYED_TURRET_REST_M - HALF_LENGTH_C1_M;
     public static final double MAX_FREE_SPEED_M_PER_S =
             (MAX_DRIVETRAIN_RPM / SECONDS_PER_MINUTE) * Math.PI * WHEEL_DIAMETER_M;
     public static final double MAX_OMEGA_RAD_PER_SEC =
@@ -46,20 +58,57 @@ public final class ChassisConfig {
     public static final DcMotorSimple.Direction FR_DIRECTION = DcMotorSimple.Direction.FORWARD;
     public static final DcMotorSimple.Direction BL_DIRECTION = DcMotorSimple.Direction.REVERSE;
     public static final DcMotorSimple.Direction BR_DIRECTION = DcMotorSimple.Direction.FORWARD;
+    public static final boolean SWAP_FRONT_BACK_DRIVE_PORTS = false;
     public static final DcMotor.RunMode DRIVETRAIN_RUN_MODE = DcMotor.RunMode.RUN_WITHOUT_ENCODER;
     public static final DcMotor.ZeroPowerBehavior DRIVETRAIN_ZERO_POWER = DcMotor.ZeroPowerBehavior.BRAKE;
 
-    public static final double JOYSTICK_DEADBAND = 0.05;
-    public static final double TRANSLATION_CUBIC_WEIGHT = 0.6;
-    public static final double TRANSLATION_LINEAR_WEIGHT = 0.4;
-    public static final double TURN_CUBIC_WEIGHT = 0.2;
-    public static final double TURN_LINEAR_WEIGHT = 0.8;
-    public static final double SLOW_MODE_SCALE = 0.4;
-    public static final double MAX_ACCELERATION_PER_SECOND = 5.0;
-    public static final double TAP_HOLD_THRESHOLD_SEC = 0.25;
-    public static final double SHOOT_TRIGGER_THRESHOLD = 0.25;
+    public static final double JOYSTICK_DEADBAND = ControlsConfig.JOYSTICK_DEADBAND;
+    public static final double TRANSLATION_CUBIC_WEIGHT = ControlsConfig.TRANSLATION_CUBIC_WEIGHT;
+    public static final double TRANSLATION_LINEAR_WEIGHT = ControlsConfig.TRANSLATION_LINEAR_WEIGHT;
+    public static final double TURN_CUBIC_WEIGHT = ControlsConfig.TURN_CUBIC_WEIGHT;
+    public static final double TURN_LINEAR_WEIGHT = ControlsConfig.TURN_LINEAR_WEIGHT;
+    public static final double SLOW_MODE_SCALE = ControlsConfig.SLOW_MODE_SCALE;
+    public static final double MAX_ACCELERATION_PER_SECOND = 10.0;
+    public static final double TAP_HOLD_THRESHOLD_SEC = ControlsConfig.TAP_HOLD_THRESHOLD_SEC;
+    public static final double SHOOT_TRIGGER_THRESHOLD = ControlsConfig.SHOOT_TRIGGER_THRESHOLD;
     public static final boolean HAS_EXTERNAL_SERVO_POWER_INJECTOR = true;
 
     private ChassisConfig() {
+    }
+
+    public static String resolveDriveMotorPort(String logicalPortName) {
+        return resolveDriveMotorPort(logicalPortName, SWAP_FRONT_BACK_DRIVE_PORTS);
+    }
+
+    public static String resolveDriveMotorPort(String logicalPortName, boolean swapFrontBack) {
+        if (!swapFrontBack || logicalPortName == null) {
+            return logicalPortName;
+        }
+        if (HardwarePorts.matchesPortNameCaseInsensitive(logicalPortName, HardwarePorts.FL_MOTOR)) {
+            return HardwarePorts.BL_MOTOR;
+        }
+        if (HardwarePorts.matchesPortNameCaseInsensitive(logicalPortName, HardwarePorts.BL_MOTOR)) {
+            return HardwarePorts.FL_MOTOR;
+        }
+        if (HardwarePorts.matchesPortNameCaseInsensitive(logicalPortName, HardwarePorts.FR_MOTOR)) {
+            return HardwarePorts.BR_MOTOR;
+        }
+        if (HardwarePorts.matchesPortNameCaseInsensitive(logicalPortName, HardwarePorts.BR_MOTOR)) {
+            return HardwarePorts.FR_MOTOR;
+        }
+        return logicalPortName;
+    }
+
+    public static double applyStaticFeedforward(double normalizedWheelPower) {
+        if (!Double.isFinite(normalizedWheelPower)) {
+            return ZERO_NORMALIZED;
+        }
+        double mag = Math.abs(normalizedWheelPower);
+        if (mag <= DRIVETRAIN_STATIC_DEADBAND) {
+            return ZERO_NORMALIZED;
+        }
+        double clampedMag = Math.min(ONE_NORMALIZED, mag);
+        double boostedMag = DRIVETRAIN_KS_STATIC + (ONE_NORMALIZED - DRIVETRAIN_KS_STATIC) * clampedMag;
+        return Math.copySign(boostedMag, normalizedWheelPower);
     }
 }
