@@ -37,11 +37,11 @@ public final class TurretConfig {
 
     public static final double HOOD_PWM_MIN_US = 500.0;
     public static final double HOOD_PWM_MAX_US = 2500.0;
-    public static final double HOOD_SAFE_MIN_US = 600.0;
-    public static final double HOOD_SAFE_MAX_US = 2400.0;
-    public static final double HOOD_MIN_CLAMP = 0.05;
-    public static final double HOOD_MAX_CLAMP = 0.95;
-    public static final boolean HOOD_SERVO_REVERSED = false;
+    public static final double HOOD_SAFE_MIN_US = 540.0;
+    public static final double HOOD_SAFE_MAX_US = 2460.0;
+    public static final double HOOD_MIN_CLAMP = 0.02;
+    public static final double HOOD_MAX_CLAMP = 0.98;
+    public static final boolean HOOD_SERVO_REVERSED = true;
 
     public static final int LUT_KNOT_COUNT = 4;
     public static final double[] DEFAULT_LUT_DISTANCES_M = new double[] {0.75, 1.65, 2.45, 3.35};
@@ -70,7 +70,7 @@ public final class TurretConfig {
     public static final DcMotor.RunMode FLYWHEEL_RUN_MODE = DcMotor.RunMode.RUN_WITHOUT_ENCODER;
     public static final DcMotor.ZeroPowerBehavior FLYWHEEL_ZERO_POWER = DcMotor.ZeroPowerBehavior.FLOAT;
     public static final DcMotorSimple.Direction L_TURRET_DIRECTION = DcMotorSimple.Direction.FORWARD;
-    public static final DcMotorSimple.Direction R_TURRET_DIRECTION = DcMotorSimple.Direction.REVERSE;
+    public static final DcMotorSimple.Direction R_TURRET_DIRECTION = DcMotorSimple.Direction.FORWARD;
     public static final double FLYWHEEL_BOOST_SETTLE_SEC = 0.18;
 
     public static final double AIM_ENTER_TOLERANCE_DEG = 1.8;
