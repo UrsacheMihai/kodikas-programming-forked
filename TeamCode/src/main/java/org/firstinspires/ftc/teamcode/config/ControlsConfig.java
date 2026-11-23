@@ -41,8 +41,8 @@ public final class ControlsConfig {
     public static final StickAxis TURN_AXIS = StickAxis.RIGHT_STICK_X;
 
     public static final boolean INVERT_FORWARD_AXIS = true;
-    public static final boolean INVERT_STRAFE_AXIS = false;
-    public static final boolean INVERT_TURN_AXIS = false;
+    public static final boolean INVERT_STRAFE_AXIS = true;
+    public static final boolean INVERT_TURN_AXIS = true;
 
     public static final GamepadButton INTAKE_BUTTON = GamepadButton.CROSS;
     public static final GamepadButton PLOW_BUTTON = GamepadButton.CIRCLE;
