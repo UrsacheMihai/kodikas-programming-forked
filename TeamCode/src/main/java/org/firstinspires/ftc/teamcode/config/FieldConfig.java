@@ -88,13 +88,13 @@ public final class FieldConfig {
 
     public static final double HIVE_KEEPOUT_MARGIN_M = 0.24;
     public static final double HIVE_KEEPOUT_MIN_X_M =
-            HIVE_CENTER_X_M - (HIVE_DEPTH_M * HALF) - HIVE_KEEPOUT_MARGIN_M;
+            HIVE_CENTER_X_M - (HIVE_WIDTH_M * HALF) - HIVE_KEEPOUT_MARGIN_M;
     public static final double HIVE_KEEPOUT_MAX_X_M =
-            HIVE_CENTER_X_M + (HIVE_DEPTH_M * HALF) + HIVE_KEEPOUT_MARGIN_M;
+            HIVE_CENTER_X_M + (HIVE_WIDTH_M * HALF) + HIVE_KEEPOUT_MARGIN_M;
     public static final double HIVE_KEEPOUT_MIN_Y_M =
-            HIVE_CENTER_Y_M - (HIVE_WIDTH_M * HALF) - HIVE_KEEPOUT_MARGIN_M;
+            HIVE_CENTER_Y_M - (HIVE_DEPTH_M * HALF) - HIVE_KEEPOUT_MARGIN_M;
     public static final double HIVE_KEEPOUT_MAX_Y_M =
-            HIVE_CENTER_Y_M + (HIVE_WIDTH_M * HALF) + HIVE_KEEPOUT_MARGIN_M;
+            HIVE_CENTER_Y_M + (HIVE_DEPTH_M * HALF) + HIVE_KEEPOUT_MARGIN_M;
     public static final double HIVE_CANOPY_INHIBIT_MARGIN_M = 0.08;
     public static final double HIVE_CANOPY_MIN_X_M =
             HIVE_CENTER_X_M - (HIVE_WIDTH_M * HALF) - HIVE_CANOPY_INHIBIT_MARGIN_M;
