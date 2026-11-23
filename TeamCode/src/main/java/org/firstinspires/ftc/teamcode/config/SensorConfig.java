@@ -30,17 +30,23 @@ public final class SensorConfig {
     public static final boolean LIMELIGHT_BOTPOSE_CENTER_ORIGIN = true;
 
     public static final double LIMELIGHT_SERVO_MIN_US = 500.0;
+    public static final double LIMELIGHT_APRILTAG_US = 630.0;
+    public static final double LIMELIGHT_POLLEN_US = 930.0;
     public static final double LIMELIGHT_SERVO_DATUM_US = 1500.0;
     public static final double LIMELIGHT_SERVO_MAX_US = 2500.0;
+    public static final double LIMELIGHT_APRILTAG_SERVO_NORM = 0.065;
+    public static final double LIMELIGHT_POLLEN_SERVO_NORM = 0.215;
     public static final double LIMELIGHT_SERVO_DATUM_NORMALIZED = 0.50;
-    public static final double LIMELIGHT_SERVO_DATUM_OFFSET_DEG = 0.0;
-    public static final double LIMELIGHT_SERVO_SPAN_DEG = 180.0;
-    public static final double LIMELIGHT_SERVO_DIRECTION_SIGN = 1.0;
-    public static final double LIMELIGHT_SERVO_MIN_LIMIT = 0.05;
-    public static final double LIMELIGHT_SERVO_MAX_LIMIT = 0.95;
+    public static final double LIMELIGHT_SERVO_DATUM_OFFSET_DEG = -124.75;
+    public static final double LIMELIGHT_SERVO_SPAN_DEG = 350.0;
+    public static final double LIMELIGHT_SERVO_DIRECTION_SIGN = -1.0;
+    public static final double LIMELIGHT_SERVO_MIN_LIMIT = 0.04;
+    public static final double LIMELIGHT_SERVO_MAX_LIMIT = 0.55;
     public static final boolean LIMELIGHT_SERVO_REVERSED = false;
-    public static final double LIMELIGHT_APRILTAG_UP_PITCH_DEG = 12.0;
-    public static final double LIMELIGHT_POLLEN_DOWN_PITCH_DEG = -22.0;
+    public static final double LIMELIGHT_APRILTAG_UP_PITCH_DEG = 27.5;
+    public static final double LIMELIGHT_POLLEN_DOWN_PITCH_DEG = -25.0;
+    public static final double HIVE_UP_CONFIRM_MAX_AGE_SEC = 0.50;
+    public static final int HIVE_UP_CONFIRM_MIN_CONSECUTIVE_FRAMES = 2;
 
     public static final double VISION_PITCH_BLANKOUT_SEC = 0.120;
     public static final double VISION_MAX_OMEGA_DEG_PER_SEC = 115.0;
@@ -69,7 +75,7 @@ public final class SensorConfig {
     public static final int LLPYTHON_IDX_S_MIN = 6;
     public static final int LLPYTHON_IDX_V_MIN = 7;
 
-    public static final int LLROBOT_LENGTH = 8;
+    public static final int LLROBOT_LENGTH = 12;
     public static final int LLROBOT_IDX_PITCH_DEG = 0;
     public static final int LLROBOT_IDX_CAM_HEIGHT_M = 1;
     public static final int LLROBOT_IDX_CAM_FWD_M = 2;
@@ -78,10 +84,19 @@ public final class SensorConfig {
     public static final int LLROBOT_IDX_H_MIN = 5;
     public static final int LLROBOT_IDX_H_MAX = 6;
     public static final int LLROBOT_IDX_SV_PACKED = 7;
+    public static final int LLROBOT_IDX_POSE_X_M = 8;
+    public static final int LLROBOT_IDX_POSE_Y_M = 9;
+    public static final int LLROBOT_IDX_HEADING_RAD = 10;
+    public static final int LLROBOT_IDX_ALLIANCE_SIGN = 11;
     public static final double LLROBOT_SV_PACK_SCALE = 1000.0;
+    public static final double LLROBOT_ALLIANCE_RED_SIGN = -1.0;
+    public static final double LLROBOT_ALLIANCE_BLUE_SIGN = 1.0;
+    public static final double LLROBOT_ALLIANCE_UNFILTERED_SIGN = 0.0;
+    public static final String LIMELIGHT_SDCARD_DIR = "/sdcard/limelight";
 
     public static final double COLOR_SENSOR_POLL_INTERVAL_SEC = 0.025;
     public static final float COLOR_SENSOR_GAIN = 2.5f;
+    public static final double COLOR_SENSOR_MIN_VALID_DISTANCE_MM = 0.5;
     public static final double POLLEN_ENTER_DISTANCE_MM = 36.0;
     public static final double POLLEN_EXIT_DISTANCE_MM = 50.0;
     public static final double POLLEN_DEBOUNCE_SEC = 0.085;
@@ -92,6 +107,22 @@ public final class SensorConfig {
     private static final double MIN_SAFE_DENOMINATOR = 1.0e-6;
 
     private SensorConfig() {
+    }
+
+    public static double pitchDegToServoNormalized(double pitchDeg) {
+        return pitchDegToServoNormalized(
+                pitchDeg,
+                LIMELIGHT_SERVO_DATUM_OFFSET_DEG,
+                LIMELIGHT_SERVO_SPAN_DEG,
+                LIMELIGHT_SERVO_DIRECTION_SIGN);
+    }
+
+    public static double servoNormalizedToPitchDeg(double servoNormalized) {
+        return servoNormalizedToPitchDeg(
+                servoNormalized,
+                LIMELIGHT_SERVO_DATUM_OFFSET_DEG,
+                LIMELIGHT_SERVO_SPAN_DEG,
+                LIMELIGHT_SERVO_DIRECTION_SIGN);
     }
 
     public static double pitchDegToServoNormalized(

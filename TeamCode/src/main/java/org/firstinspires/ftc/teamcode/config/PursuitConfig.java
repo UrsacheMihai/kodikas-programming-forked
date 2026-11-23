@@ -10,9 +10,9 @@ public final class PursuitConfig {
     public static final double DEFAULT_MAX_LATERAL_ACCEL_M_PER_S2 = 2.40;
     public static final double K_GVF = 2.50;
     public static final double K_CENTRIPETAL = 0.28;
-    public static final double K_P_HEADING = 2.05;
-    public static final double K_D_HEADING = 0.17;
-    public static final double MAX_OMEGA_RAD_PER_SEC = 3.5;
+    public static final double K_P_HEADING = 4.20;
+    public static final double K_D_HEADING = 0.22;
+    public static final double MAX_OMEGA_RAD_PER_SEC = 5.2;
     public static final double POSITION_TOLERANCE_M = 0.032;
     public static final double HEADING_TOLERANCE_DEG = 2.2;
     public static final double HEADING_TOLERANCE_RAD = Math.toRadians(HEADING_TOLERANCE_DEG);
@@ -22,6 +22,10 @@ public final class PursuitConfig {
     public static final double FLOWER_APPROACH_MAX_VEL_M_PER_S = 0.85;
     public static final double FLOWER_APPROACH_MAX_ACCEL_M_PER_S2 = 1.60;
     public static final double FLOWER_APPROACH_MAX_DECEL_M_PER_S2 = 1.80;
+
+    public static final double PATH_STALL_TIMEOUT_SEC = 1.20;
+    public static final double PATH_STALL_MIN_PROGRESS_M = 0.020;
+    public static final double PATH_MAX_SEGMENT_DURATION_SEC = 8.0;
 
     private PursuitConfig() {
     }
