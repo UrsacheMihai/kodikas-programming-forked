@@ -4,8 +4,8 @@ import com.qualcomm.hardware.rev.RevColorSensorV3;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.NormalizedRGBA;
 import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.SwitchableLight;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
-import org.firstinspires.ftc.teamcode.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.IntakeConfig;
 import org.firstinspires.ftc.teamcode.config.SensorConfig;
@@ -21,6 +21,12 @@ public final class IntakeTransferSubsystem implements Subsystem {
     public interface ColorProximityProbe {
         double readDistanceMm();
         void readNormalizedRgbInto(float[] outRgb);
+
+        default boolean isSensorHealthy() {
+            double distMm = readDistanceMm();
+            return Double.isFinite(distMm)
+                    && distMm > SensorConfig.COLOR_SENSOR_MIN_VALID_DISTANCE_MM;
+        }
     }
 
     private static final double ZERO_DOUBLE = 0.0;
@@ -41,6 +47,7 @@ public final class IntakeTransferSubsystem implements Subsystem {
     private static final float HUE_GREEN_OFFSET = 2.0f;
     private static final float HUE_BLUE_OFFSET = 4.0f;
     private static final float HUE_FULL_CIRCLE_DEG = 360.0f;
+    private static final double FEED_EPSILON_M = 1.0e-6;
 
     private static final class HardwareColorProbe implements ColorProximityProbe {
 
@@ -50,6 +57,9 @@ public final class IntakeTransferSubsystem implements Subsystem {
             this.sensor = sensor;
             if (this.sensor != null) {
                 this.sensor.setGain(SensorConfig.COLOR_SENSOR_GAIN);
+                if (this.sensor instanceof SwitchableLight) {
+                    ((SwitchableLight) this.sensor).enableLight(true);
+                }
             }
         }
 
@@ -90,11 +100,15 @@ public final class IntakeTransferSubsystem implements Subsystem {
 
     private IntakeState intakeState = IntakeState.IDLE;
     private int pollenCount = ZERO_INT;
+    private int volleyInitialPollenCount = ZERO_INT;
+    private int volleyBallsAccounted = ZERO_INT;
     private boolean plowDeployed = false;
     private double outtakeFeedDisplacementM = ZERO_DOUBLE;
     private double pollTimerSec = ZERO_DOUBLE;
     private double timeSinceLastTriggerSec = SensorConfig.POLLEN_DEBOUNCE_SEC;
     private boolean sensorArmedForEntry = true;
+    private double reverseActiveElapsedSec = ZERO_DOUBLE;
+    private boolean reverseDecrementedPollen = false;
     private long colorSensorPollCount = ZERO_LONG;
     private double lastDtSeconds = DEFAULT_DT_SEC;
 
@@ -104,16 +118,14 @@ public final class IntakeTransferSubsystem implements Subsystem {
             Servo rawPlowServo,
             RevColorSensorV3 rawColorSensor,
             PowerBudgeter powerBudgeter,
-            RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration) {
+            RobotState robotState) {
         this(
                 rawTransferMotor,
                 rawOuttakeMotor,
                 rawPlowServo,
                 new HardwareColorProbe(rawColorSensor),
                 powerBudgeter,
-                robotState,
-                calibration);
+                robotState);
     }
 
     public IntakeTransferSubsystem(
@@ -122,18 +134,12 @@ public final class IntakeTransferSubsystem implements Subsystem {
             Servo rawPlowServo,
             ColorProximityProbe colorProbe,
             PowerBudgeter powerBudgeter,
-            RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration) {
+            RobotState robotState) {
         this.robotState = robotState;
         this.colorProbe = colorProbe;
 
-        CalibrationStore.ActiveCalibration activeCal = (calibration != null)
-                ? calibration
-                : new CalibrationStore.ActiveCalibration();
-        activeCal.validateAndSanitize();
-
-        this.plowLiftedPos = activeCal.plowLiftedPos;
-        this.plowDeployedPos = activeCal.plowDeployedPos;
+        this.plowLiftedPos = IntakeConfig.PLOW_LIFTED_POSITION;
+        this.plowDeployedPos = IntakeConfig.PLOW_DEPLOYED_POSITION;
 
         this.transferMotor = new CachedMotor(
                 rawTransferMotor,
@@ -147,7 +153,7 @@ public final class IntakeTransferSubsystem implements Subsystem {
 
         this.outtakeMotor = new CachedMotor(
                 rawOuttakeMotor,
-                PowerBudgeter.PriorityTier.AUXILIARY,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
                 powerBudgeter,
                 IntakeConfig.OUTTAKE_SLEW_PER_SEC);
         this.outtakeMotor.configure(
@@ -159,16 +165,19 @@ public final class IntakeTransferSubsystem implements Subsystem {
                 rawPlowServo,
                 IntakeConfig.PLOW_MIN_LIMIT,
                 IntakeConfig.PLOW_MAX_LIMIT,
-                activeCal.plowServoReversed);
+                IntakeConfig.PLOW_REVERSED,
+                ZERO_DOUBLE);
+        this.plowServo.setPwmRangeUs(
+                IntakeConfig.PLOW_PWM_MIN_US,
+                IntakeConfig.PLOW_PWM_MAX_US);
         this.plowServo.setTargetPosition(plowLiftedPos);
     }
 
     public IntakeTransferSubsystem(
             ColorProximityProbe colorProbe,
             PowerBudgeter powerBudgeter,
-            RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration) {
-        this(null, null, null, colorProbe, powerBudgeter, robotState, calibration);
+            RobotState robotState) {
+        this(null, null, null, colorProbe, powerBudgeter, robotState);
     }
 
     @Override
@@ -183,8 +192,8 @@ public final class IntakeTransferSubsystem implements Subsystem {
                 : DEFAULT_DT_SEC;
         timeSinceLastTriggerSec += safeDt;
 
-        boolean pollingAllowed = (intakeState == IntakeState.INTAKE
-                || intakeState == IntakeState.REVERSING);
+        boolean pollingAllowed = intakeState == IntakeState.INTAKE
+                || intakeState == IntakeState.REVERSING;
         if (!pollingAllowed) {
             pollTimerSec = ZERO_DOUBLE;
             return;
@@ -205,7 +214,8 @@ public final class IntakeTransferSubsystem implements Subsystem {
         double distMm = colorProbe.readDistanceMm();
         robotState.lastColorDistanceMm = distMm;
 
-        if (!Double.isFinite(distMm)) {
+        if (!Double.isFinite(distMm)
+                || distMm <= SensorConfig.COLOR_SENSOR_MIN_VALID_DISTANCE_MM) {
             return;
         }
 
@@ -217,13 +227,13 @@ public final class IntakeTransferSubsystem implements Subsystem {
         if (sensorArmedForEntry
                 && distMm <= SensorConfig.POLLEN_ENTER_DISTANCE_MM
                 && timeSinceLastTriggerSec >= SensorConfig.POLLEN_DEBOUNCE_SEC) {
-            sensorArmedForEntry = false;
-            timeSinceLastTriggerSec = ZERO_DOUBLE;
             colorProbe.readNormalizedRgbInto(scratchRgb);
             rgbToHsvInto(scratchRgb[IDX_RED], scratchRgb[IDX_GREEN], scratchRgb[IDX_BLUE], scratchHsv);
             boolean isYellowPollen = scratchHsv[IDX_HUE] >= SensorConfig.POLLEN_MIN_HUE_DEG
                     && scratchHsv[IDX_HUE] <= SensorConfig.POLLEN_MAX_HUE_DEG
                     && scratchHsv[IDX_SAT] >= SensorConfig.POLLEN_MIN_SATURATION;
+            sensorArmedForEntry = false;
+            timeSinceLastTriggerSec = ZERO_DOUBLE;
             if (isYellowPollen) {
                 if (intakeState == IntakeState.INTAKE) {
                     pollenCount = Math.min(FieldConfig.MAX_POLLEN_COUNT, pollenCount + ONE_INT);
@@ -232,6 +242,7 @@ public final class IntakeTransferSubsystem implements Subsystem {
                     }
                 } else if (intakeState == IntakeState.REVERSING) {
                     pollenCount = Math.max(ZERO_INT, pollenCount - ONE_INT);
+                    reverseDecrementedPollen = true;
                 }
             }
         }
@@ -243,6 +254,7 @@ public final class IntakeTransferSubsystem implements Subsystem {
                 ? dtSeconds
                 : DEFAULT_DT_SEC;
         lastDtSeconds = safeDt;
+        robotState.stepHiveSettleTimer(safeDt);
 
         double transferPower = ZERO_DOUBLE;
         double outtakePower = ZERO_DOUBLE;
@@ -256,28 +268,64 @@ public final class IntakeTransferSubsystem implements Subsystem {
         } else if (intakeState == IntakeState.REVERSING) {
             transferPower = -IntakeConfig.TRANSFER_REVERSE_POWER;
             outtakePower = -IntakeConfig.OUTTAKE_REVERSE_POWER;
+            reverseActiveElapsedSec += safeDt;
+            if (!reverseDecrementedPollen
+                    && pollenCount >= FieldConfig.MAX_POLLEN_COUNT
+                    && reverseActiveElapsedSec >= IntakeConfig.REVERSE_FULL_SLOT_CLEAR_SEC) {
+                pollenCount = Math.max(ZERO_INT, pollenCount - ONE_INT);
+                reverseDecrementedPollen = true;
+                sensorArmedForEntry = true;
+            }
+            if (reverseActiveElapsedSec >= IntakeConfig.REVERSE_EMPTY_ALL_CLEAR_SEC) {
+                pollenCount = ZERO_INT;
+                sensorArmedForEntry = true;
+            }
         } else if (intakeState == IntakeState.FEEDINGTOTURRET) {
-            if (robotState.readyToFire) {
-                transferPower = IntakeConfig.TRANSFER_FEED_POWER;
-                outtakePower = IntakeConfig.OUTTAKE_FEED_POWER;
+            double appliedOuttake = Math.abs(outtakeMotor.getLastAppliedPower());
+            if (appliedOuttake > ZERO_DOUBLE) {
                 double vRatio = Math.max(ZERO_DOUBLE, robotState.batteryVoltage)
                         / IntakeConfig.NOMINAL_BATTERY_VOLTAGE;
-                double appliedOuttake = Math.abs(outtakeMotor.getLastAppliedPower());
                 outtakeFeedDisplacementM += IntakeConfig.OUTTAKE_NOMINAL_SURFACE_SPEED_M_PER_S
                         * appliedOuttake
                         * vRatio
                         * safeDt;
-                if (outtakeFeedDisplacementM >= IntakeConfig.L_TRANSFER_CLEAR_M) {
-                    int volleyScored = pollenCount;
-                    pollenCount = ZERO_INT;
-                    outtakeFeedDisplacementM = ZERO_DOUBLE;
-                    intakeState = IntakeState.IDLE;
-                    sensorArmedForEntry = true;
-                    timeSinceLastTriggerSec = SensorConfig.POLLEN_DEBOUNCE_SEC;
-                    transferPower = ZERO_DOUBLE;
-                    outtakePower = ZERO_DOUBLE;
-                    robotState.recordScoredPollen(volleyScored);
+            }
+            if (volleyInitialPollenCount > ZERO_INT) {
+                double distPerBall = IntakeConfig.L_TRANSFER_CLEAR_M / volleyInitialPollenCount;
+                int ballsClearedNow = Math.min(
+                        volleyInitialPollenCount,
+                        (int) Math.floor((outtakeFeedDisplacementM + FEED_EPSILON_M) / distPerBall));
+                int newlyCleared = ballsClearedNow - volleyBallsAccounted;
+                if (newlyCleared > ZERO_INT) {
+                    volleyBallsAccounted += newlyCleared;
+                    pollenCount = Math.max(ZERO_INT, pollenCount - newlyCleared);
+                    robotState.recordScoredPollen(
+                            newlyCleared,
+                            true,
+                            robotState.shotSolution.timeOfFlightSeconds);
                 }
+            }
+            if (outtakeFeedDisplacementM >= IntakeConfig.L_TRANSFER_CLEAR_M) {
+                int remaining = pollenCount;
+                pollenCount = ZERO_INT;
+                outtakeFeedDisplacementM = ZERO_DOUBLE;
+                volleyInitialPollenCount = ZERO_INT;
+                volleyBallsAccounted = ZERO_INT;
+                intakeState = IntakeState.IDLE;
+                sensorArmedForEntry = true;
+                timeSinceLastTriggerSec = SensorConfig.POLLEN_DEBOUNCE_SEC;
+                transferPower = ZERO_DOUBLE;
+                outtakePower = ZERO_DOUBLE;
+                if (remaining > ZERO_INT) {
+                    robotState.recordScoredPollen(
+                            remaining,
+                            true,
+                            robotState.shotSolution.timeOfFlightSeconds);
+                }
+                robotState.commitPendingHiveFlips();
+            } else if (robotState.readyToFire) {
+                transferPower = IntakeConfig.TRANSFER_FEED_POWER;
+                outtakePower = IntakeConfig.OUTTAKE_FEED_POWER;
             }
         }
 
@@ -305,13 +353,30 @@ public final class IntakeTransferSubsystem implements Subsystem {
         if (newState == IntakeState.INTAKE && pollenCount >= FieldConfig.MAX_POLLEN_COUNT) {
             this.intakeState = IntakeState.FULL;
             robotState.intakeState = this.intakeState;
+            this.reverseActiveElapsedSec = ZERO_DOUBLE;
+            this.reverseDecrementedPollen = false;
             return;
         }
         if (newState == IntakeState.FEEDINGTOTURRET && this.intakeState != IntakeState.FEEDINGTOTURRET) {
             this.outtakeFeedDisplacementM = ZERO_DOUBLE;
+            this.volleyInitialPollenCount = this.pollenCount;
+            this.volleyBallsAccounted = ZERO_INT;
         }
         if (newState != IntakeState.FEEDINGTOTURRET) {
+            if (this.intakeState == IntakeState.FEEDINGTOTURRET) {
+                robotState.commitPendingHiveFlips();
+            }
             this.outtakeFeedDisplacementM = ZERO_DOUBLE;
+            this.volleyInitialPollenCount = ZERO_INT;
+            this.volleyBallsAccounted = ZERO_INT;
+        }
+        if (newState == IntakeState.REVERSING && this.intakeState != IntakeState.REVERSING) {
+            this.reverseActiveElapsedSec = ZERO_DOUBLE;
+            this.reverseDecrementedPollen = false;
+        }
+        if (newState != IntakeState.REVERSING) {
+            this.reverseActiveElapsedSec = ZERO_DOUBLE;
+            this.reverseDecrementedPollen = false;
         }
         this.intakeState = newState;
         robotState.intakeState = this.intakeState;
@@ -320,11 +385,9 @@ public final class IntakeTransferSubsystem implements Subsystem {
     public void toggleIntake() {
         if (intakeState == IntakeState.INTAKE) {
             requestState(IntakeState.IDLE);
-        } else if (intakeState == IntakeState.FULL) {
-            pollenCount = Math.max(ZERO_INT, FieldConfig.MAX_POLLEN_COUNT - ONE_INT);
-            robotState.pollenCount = pollenCount;
-            sensorArmedForEntry = true;
-            requestState(IntakeState.INTAKE);
+        } else if (intakeState == IntakeState.FULL
+                || pollenCount >= FieldConfig.MAX_POLLEN_COUNT) {
+            requestState(IntakeState.FULL);
         } else {
             requestState(IntakeState.INTAKE);
         }
