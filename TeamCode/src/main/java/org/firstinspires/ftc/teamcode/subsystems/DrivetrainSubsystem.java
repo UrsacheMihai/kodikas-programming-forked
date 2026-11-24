@@ -2,6 +2,7 @@ package org.firstinspires.ftc.teamcode.subsystems;
 
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
+import org.firstinspires.ftc.teamcode.config.ControlsConfig;
 import org.kodikas.ftclib.command.Subsystem;
 import org.kodikas.ftclib.hardware.CachedMotor;
 import org.kodikas.ftclib.hardware.PowerBudgeter;
@@ -36,10 +37,26 @@ public final class DrivetrainSubsystem implements Subsystem {
             RobotState robotState) {
         this.robotState = robotState;
 
-        this.flMotor = new CachedMotor(rawFlMotor, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter);
-        this.frMotor = new CachedMotor(rawFrMotor, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter);
-        this.blMotor = new CachedMotor(rawBlMotor, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter);
-        this.brMotor = new CachedMotor(rawBrMotor, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter);
+        this.flMotor = new CachedMotor(
+                rawFlMotor,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
+                powerBudgeter,
+                ChassisConfig.MAX_ACCELERATION_PER_SECOND);
+        this.frMotor = new CachedMotor(
+                rawFrMotor,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
+                powerBudgeter,
+                ChassisConfig.MAX_ACCELERATION_PER_SECOND);
+        this.blMotor = new CachedMotor(
+                rawBlMotor,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
+                powerBudgeter,
+                ChassisConfig.MAX_ACCELERATION_PER_SECOND);
+        this.brMotor = new CachedMotor(
+                rawBrMotor,
+                PowerBudgeter.PriorityTier.DRIVETRAIN,
+                powerBudgeter,
+                ChassisConfig.MAX_ACCELERATION_PER_SECOND);
 
         this.flMotor.configure(
                 ChassisConfig.FL_DIRECTION,
@@ -110,6 +127,7 @@ public final class DrivetrainSubsystem implements Subsystem {
         }
 
         if (robotState.turretAssistEnabled
+                && (!ControlsConfig.TURRET_ASSIST_ONLY_WHEN_SHOOTING || robotState.shootRequested)
                 && Math.abs(robotState.shotSolution.headingAssistOmegaRadPerSec) > ASSIST_EPSILON) {
             double assistNorm =
                     robotState.shotSolution.headingAssistOmegaRadPerSec / ChassisConfig.MAX_OMEGA_RAD_PER_SEC;
@@ -132,6 +150,11 @@ public final class DrivetrainSubsystem implements Subsystem {
         uFR /= maxMag;
         uBL /= maxMag;
         uBR /= maxMag;
+
+        uFL = ChassisConfig.applyStaticFeedforward(uFL);
+        uFR = ChassisConfig.applyStaticFeedforward(uFR);
+        uBL = ChassisConfig.applyStaticFeedforward(uBL);
+        uBR = ChassisConfig.applyStaticFeedforward(uBR);
 
         robotState.wheelPowerFL = uFL;
         robotState.wheelPowerFR = uFR;
