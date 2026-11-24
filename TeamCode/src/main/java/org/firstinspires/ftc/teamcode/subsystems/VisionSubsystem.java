@@ -10,12 +10,12 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
-import org.firstinspires.ftc.teamcode.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.SensorConfig;
 import org.kodikas.ftclib.command.Subsystem;
 import org.kodikas.ftclib.hardware.CachedServo;
 import org.kodikas.ftclib.math.MathUtil;
+import org.kodikas.ftclib.math.Vec2d;
 
 public final class VisionSubsystem implements Subsystem {
 
@@ -33,6 +33,7 @@ public final class VisionSubsystem implements Subsystem {
     private static final double CAL_TRIGGER_ON = 1.0;
     private static final double CAL_TRIGGER_OFF = 0.0;
     private static final double MILLIS_TO_SECONDS = 1.0e-3;
+    private static final double MILLIS_PER_SECOND = 1000.0;
     private static final double MAX_DT_SECONDS = 0.10;
     private static final double MAX_PITCH_AGE_CAP_SEC = 10.0;
     private static final double PITCH_CHANGE_EPSILON_DEG = 1.0e-4;
@@ -40,9 +41,12 @@ public final class VisionSubsystem implements Subsystem {
     private static final double PYTHON_INPUT_CHANGE_EPSILON = 1.0e-6;
     private static final double ORIENTATION_UPDATE_INTERVAL_SEC = 0.050;
     private static final double ORIENTATION_DEADBAND_DEG = 0.5;
+    private static final double PYTHON_POSE_DEADBAND_M = 0.01;
+    private static final double PYTHON_POSE_DEADBAND_RAD = 0.01;
     private static final double HSV_HUE_MAX = 179.0;
     private static final double HSV_SV_MAX = 255.0;
     private static final int ZERO_INT = 0;
+    private static final int ONE_INT = 1;
     private static final int INVALID_TAG_ID = -1;
     private static final int PIPELINE_UNSET = -1;
     private static final long ZERO_LONG = 0L;
@@ -51,13 +55,13 @@ public final class VisionSubsystem implements Subsystem {
     private final Limelight3A limelight;
     private final CachedServo limelightServo;
     private final RobotState robotState;
-    private final CalibrationStore.ActiveCalibration calibration;
     private final double[] pythonInputs = new double[SensorConfig.LLROBOT_LENGTH];
     private final double[] lastQueuedPythonInputs = new double[SensorConfig.LLROBOT_LENGTH];
     private final double[] stagedPythonInputs = new double[SensorConfig.LLROBOT_LENGTH];
     private final double[] workerPythonInputs = new double[SensorConfig.LLROBOT_LENGTH];
     private final Object pythonInputsLock = new Object();
     private final Thread ioWorkerThread;
+    private final Vec2d scratchTagFieldPos = new Vec2d();
 
     private VisionMode mode = VisionMode.APRILTAG_HORIZON;
     private volatile int desiredPipelineIndex = SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
@@ -69,57 +73,65 @@ public final class VisionSubsystem implements Subsystem {
     private volatile boolean workerRunning = false;
     private volatile boolean hsvCalibrationSentToCamera = false;
 
+    private double camOffsetXM = SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
+    private double camOffsetYM = SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M;
+    private double camHeightM = SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M;
+    private boolean allianceFilterEnabled = true;
+    private boolean manualPitchOverrideActive = false;
+
     private double currentPitchDeg;
     private double targetServoNormalized;
     private double timeSincePitchMoveSec = Double.POSITIVE_INFINITY;
     private double orientationUpdateTimerSec = ORIENTATION_UPDATE_INTERVAL_SEC;
+    private double pythonPoseUpdateTimerSec = ORIENTATION_UPDATE_INTERVAL_SEC;
     private double lastQueuedOrientationRad = Double.NaN;
     private boolean initialHiveCheckEnabled = false;
+    private FieldConfig.HiveCell confirmedUpHiveCell = null;
+    private double confirmedUpHiveCellAgeSec = Double.POSITIVE_INFINITY;
+    private int consecutiveAudienceUpFrames = ZERO_INT;
+    private int consecutiveScoringUpFrames = ZERO_INT;
     private boolean hsvCalibrationRequested = false;
     private double hsvCalibrationPulseSec = ZERO;
     private long lastProcessedResultTimestampNs = ZERO_LONG;
+    private double timeSinceFreshResultSec = ZERO;
     private long pythonInputsQueueCount = ZERO_LONG;
     private long orientationQueueCount = ZERO_LONG;
 
     public VisionSubsystem(
             Limelight3A limelight,
             Servo limelightServo,
-            RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration) {
+            RobotState robotState) {
         this(
                 limelight,
-                createServoWrapper(limelightServo, calibration),
-                robotState,
-                calibration);
+                createServoWrapper(limelightServo),
+                robotState);
     }
 
     public VisionSubsystem(
             Limelight3A limelight,
             CachedServo limelightServo,
-            RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration) {
+            RobotState robotState) {
         this.limelight = limelight;
-        this.calibration = (calibration != null)
-                ? calibration
-                : new CalibrationStore.ActiveCalibration();
-        this.calibration.validateAndSanitize();
         this.robotState = (robotState != null) ? robotState : new RobotState();
         this.limelightServo = (limelightServo != null)
                 ? limelightServo
-                : createServoWrapper(null, this.calibration);
+                : createServoWrapper(null);
+        this.limelightServo.setPwmRangeUs(
+                SensorConfig.LIMELIGHT_SERVO_MIN_US,
+                SensorConfig.LIMELIGHT_SERVO_MAX_US);
 
         invalidateLastQueuedPythonInputs();
 
-        this.robotState.calibratedHMin = this.calibration.pollenHMin;
-        this.robotState.calibratedHMax = this.calibration.pollenHMax;
-        this.robotState.calibratedSMin = this.calibration.pollenSMin;
-        this.robotState.calibratedVMin = this.calibration.pollenVMin;
+        this.robotState.calibratedHMin = SensorConfig.POLLEN_DEFAULT_H_MIN;
+        this.robotState.calibratedHMax = SensorConfig.POLLEN_DEFAULT_H_MAX;
+        this.robotState.calibratedSMin = SensorConfig.POLLEN_DEFAULT_S_MIN;
+        this.robotState.calibratedVMin = SensorConfig.POLLEN_DEFAULT_V_MIN;
         this.robotState.hsvCalibrationUpdated = false;
 
         this.mode = VisionMode.APRILTAG_HORIZON;
         this.desiredPipelineIndex = SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
-        this.currentPitchDeg = this.calibration.aprilTagUpPitchDeg;
-        this.targetServoNormalized = computeServoNormalized(this.currentPitchDeg);
+        this.currentPitchDeg = SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG;
+        this.targetServoNormalized = resolveModeServoNormalized(this.mode);
         this.limelightServo.setTargetPosition(this.targetServoNormalized);
         this.timeSincePitchMoveSec = Double.POSITIVE_INFINITY;
 
@@ -143,19 +155,13 @@ public final class VisionSubsystem implements Subsystem {
         }
     }
 
-    private static CachedServo createServoWrapper(
-            Servo rawServo,
-            CalibrationStore.ActiveCalibration calibration) {
-        double minLimit = (calibration != null)
-                ? calibration.limelightServoMinLimit
-                : SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT;
-        double maxLimit = (calibration != null)
-                ? calibration.limelightServoMaxLimit
-                : SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT;
-        boolean reversed = (calibration != null)
-                ? calibration.limelightServoReversed
-                : SensorConfig.LIMELIGHT_SERVO_REVERSED;
-        return new CachedServo(rawServo, minLimit, maxLimit, reversed);
+    private static CachedServo createServoWrapper(Servo rawServo) {
+        return new CachedServo(
+                rawServo,
+                SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_REVERSED,
+                ZERO);
     }
 
     @Override
@@ -171,9 +177,17 @@ public final class VisionSubsystem implements Subsystem {
         if (Double.isFinite(timeSincePitchMoveSec)) {
             timeSincePitchMoveSec = Math.min(MAX_PITCH_AGE_CAP_SEC, timeSincePitchMoveSec + safeDt);
         }
+        if (Double.isFinite(confirmedUpHiveCellAgeSec)) {
+            confirmedUpHiveCellAgeSec = Math.min(
+                    MAX_PITCH_AGE_CAP_SEC,
+                    confirmedUpHiveCellAgeSec + safeDt);
+        }
         orientationUpdateTimerSec = Math.min(
                 MAX_PITCH_AGE_CAP_SEC,
                 orientationUpdateTimerSec + safeDt);
+        pythonPoseUpdateTimerSec = Math.min(
+                MAX_PITCH_AGE_CAP_SEC,
+                pythonPoseUpdateTimerSec + safeDt);
 
         boolean blankoutActive = isBlankoutActive();
         robotState.timeSinceCameraPitchMoveSec = timeSincePitchMoveSec;
@@ -195,6 +209,7 @@ public final class VisionSubsystem implements Subsystem {
         robotState.visionMeasurementFresh = false;
         LLResult result = limelight.getLatestResult();
         if (result == null) {
+            timeSinceFreshResultSec = ZERO;
             if (mode == VisionMode.APRILTAG_HORIZON) {
                 robotState.visionMeasurement.clear();
             } else {
@@ -205,9 +220,15 @@ public final class VisionSubsystem implements Subsystem {
 
         long timestampNs = result.getControlHubTimeStampNanos();
         if (timestampNs != ZERO_LONG && timestampNs == lastProcessedResultTimestampNs) {
+            timeSinceFreshResultSec += safeDt;
+            if (mode == VisionMode.POLLEN_FLOOR
+                    && timeSinceFreshResultSec * MILLIS_PER_SECOND > SensorConfig.VISION_MAX_STALENESS_MS) {
+                clearPollenState();
+            }
             return;
         }
         lastProcessedResultTimestampNs = timestampNs;
+        timeSinceFreshResultSec = ZERO;
 
         if (mode == VisionMode.APRILTAG_HORIZON) {
             if (!result.isValid()) {
@@ -222,7 +243,7 @@ public final class VisionSubsystem implements Subsystem {
 
     @Override
     public void compute(double dtSeconds) {
-        targetServoNormalized = computeServoNormalized(currentPitchDeg);
+        targetServoNormalized = resolveModeServoNormalized(mode);
         limelightServo.setTargetPosition(targetServoNormalized);
         populatePythonInputs();
     }
@@ -241,13 +262,18 @@ public final class VisionSubsystem implements Subsystem {
             boolean needsCalSend = hsvCalibrationRequested
                     && !isBlankoutActive()
                     && !hsvCalibrationSentToCamera;
-            if (hasPythonInputsChanged() || needsCalSend) {
+            boolean staticOrFilterChanged = haveStaticOrFilterPythonInputsChanged();
+            boolean poseOnlyDue = !staticOrFilterChanged
+                    && (pythonPoseUpdateTimerSec >= ORIENTATION_UPDATE_INTERVAL_SEC)
+                    && hasPythonPoseMovedPastDeadband();
+            if (staticOrFilterChanged || poseOnlyDue || needsCalSend) {
                 copyArray(pythonInputs, lastQueuedPythonInputs);
                 synchronized (pythonInputsLock) {
                     copyArray(pythonInputs, stagedPythonInputs);
                 }
                 pythonInputsQueueCount++;
                 pythonInputsDirty = true;
+                pythonPoseUpdateTimerSec = ZERO;
                 shouldWakeWorker = true;
                 if (limelight == null && needsCalSend) {
                     hsvCalibrationSentToCamera = true;
@@ -286,25 +312,37 @@ public final class VisionSubsystem implements Subsystem {
         if (newMode == null) {
             return;
         }
+        if (mode == newMode) {
+            if (manualPitchOverrideActive) {
+                return;
+            }
+            double modePitchDeg = (newMode == VisionMode.POLLEN_FLOOR)
+                    ? SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG
+                    : SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG;
+            if (Math.abs(modePitchDeg - currentPitchDeg) <= PITCH_CHANGE_EPSILON_DEG) {
+                return;
+            }
+        } else {
+            manualPitchOverrideActive = false;
+        }
+
         double desiredPitchDeg = (newMode == VisionMode.POLLEN_FLOOR)
-                ? calibration.pollenDownPitchDeg
-                : calibration.aprilTagUpPitchDeg;
+                ? SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG
+                : SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG;
         int nextPipeline = (newMode == VisionMode.POLLEN_FLOOR)
                 ? SensorConfig.LIMELIGHT_PIPELINE_POLLEN
                 : SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
 
         boolean pitchChanged = Math.abs(desiredPitchDeg - currentPitchDeg) > PITCH_CHANGE_EPSILON_DEG;
-        if (mode == newMode && !pitchChanged) {
-            return;
-        }
 
         mode = newMode;
         desiredPipelineIndex = nextPipeline;
         lastProcessedResultTimestampNs = ZERO_LONG;
+        timeSinceFreshResultSec = ZERO;
 
         if (pitchChanged) {
             currentPitchDeg = desiredPitchDeg;
-            targetServoNormalized = computeServoNormalized(currentPitchDeg);
+            targetServoNormalized = resolveModeServoNormalized(newMode);
             limelightServo.setTargetPosition(targetServoNormalized);
             timeSincePitchMoveSec = ZERO;
             robotState.timeSinceCameraPitchMoveSec = ZERO;
@@ -317,6 +355,7 @@ public final class VisionSubsystem implements Subsystem {
             robotState.visionMeasurement.clear();
             orientationDirty = false;
             invalidateLastQueuedPythonInputs();
+            pythonPoseUpdateTimerSec = ORIENTATION_UPDATE_INTERVAL_SEC;
         } else {
             clearPollenState();
             pythonInputsDirty = false;
@@ -327,6 +366,84 @@ public final class VisionSubsystem implements Subsystem {
             orientationUpdateTimerSec = ORIENTATION_UPDATE_INTERVAL_SEC;
         }
         populatePythonInputs();
+    }
+
+    public void setAllianceFilterEnabled(boolean enabled) {
+        this.allianceFilterEnabled = enabled;
+        populatePythonInputs();
+    }
+
+    public boolean isAllianceFilterEnabled() {
+        return allianceFilterEnabled;
+    }
+
+    public void setManualPitchOverrideDeg(double pitchDeg) {
+        if (!Double.isFinite(pitchDeg)) {
+            return;
+        }
+        boolean pitchChanged = !manualPitchOverrideActive
+                || Math.abs(pitchDeg - currentPitchDeg) > PITCH_CHANGE_EPSILON_DEG;
+        manualPitchOverrideActive = true;
+        currentPitchDeg = pitchDeg;
+        targetServoNormalized = computeServoNormalized(pitchDeg);
+        limelightServo.setTargetPosition(targetServoNormalized);
+        if (pitchChanged) {
+            timeSincePitchMoveSec = ZERO;
+            robotState.timeSinceCameraPitchMoveSec = ZERO;
+            robotState.currentCameraPitchDeg = currentPitchDeg;
+            robotState.visionPitchBlankoutActive = true;
+        }
+        populatePythonInputs();
+    }
+
+    public void clearManualPitchOverride() {
+        manualPitchOverrideActive = false;
+        double modePitchDeg = (mode == VisionMode.POLLEN_FLOOR)
+                ? SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG
+                : SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG;
+        boolean pitchChanged = Math.abs(modePitchDeg - currentPitchDeg) > PITCH_CHANGE_EPSILON_DEG;
+        currentPitchDeg = modePitchDeg;
+        targetServoNormalized = computeServoNormalized(currentPitchDeg);
+        limelightServo.setTargetPosition(targetServoNormalized);
+        if (pitchChanged) {
+            timeSincePitchMoveSec = ZERO;
+            robotState.timeSinceCameraPitchMoveSec = ZERO;
+            robotState.currentCameraPitchDeg = currentPitchDeg;
+            robotState.visionPitchBlankoutActive = true;
+        }
+        populatePythonInputs();
+    }
+
+    public boolean isManualPitchOverrideActive() {
+        return manualPitchOverrideActive;
+    }
+
+    public void setCameraExtrinsicsOverride(
+            double camForwardOffsetM,
+            double camSidewaysOffsetM,
+            double camHeightM) {
+        if (Double.isFinite(camForwardOffsetM)) {
+            this.camOffsetXM = camForwardOffsetM;
+        }
+        if (Double.isFinite(camSidewaysOffsetM)) {
+            this.camOffsetYM = camSidewaysOffsetM;
+        }
+        if (Double.isFinite(camHeightM) && camHeightM > ZERO) {
+            this.camHeightM = camHeightM;
+        }
+        populatePythonInputs();
+    }
+
+    public double getCamOffsetXM() {
+        return camOffsetXM;
+    }
+
+    public double getCamOffsetYM() {
+        return camOffsetYM;
+    }
+
+    public double getCamHeightM() {
+        return camHeightM;
     }
 
     public VisionMode getMode() {
@@ -348,6 +465,40 @@ public final class VisionSubsystem implements Subsystem {
 
     public boolean isInitialHiveCheckEnabled() {
         return initialHiveCheckEnabled;
+    }
+
+    public boolean isHiveCellConfirmedUp(FieldConfig.HiveCell expectedCell) {
+        return expectedCell != null
+                && expectedCell == confirmedUpHiveCell
+                && confirmedUpHiveCellAgeSec <= SensorConfig.HIVE_UP_CONFIRM_MAX_AGE_SEC;
+    }
+
+    public FieldConfig.HiveCell getConfirmedUpHiveCell() {
+        return (confirmedUpHiveCellAgeSec <= SensorConfig.HIVE_UP_CONFIRM_MAX_AGE_SEC)
+                ? confirmedUpHiveCell
+                : null;
+    }
+
+    public void resetHiveUpConfirmation() {
+        confirmedUpHiveCell = null;
+        confirmedUpHiveCellAgeSec = Double.POSITIVE_INFINITY;
+        consecutiveAudienceUpFrames = ZERO_INT;
+        consecutiveScoringUpFrames = ZERO_INT;
+    }
+
+    public boolean observeHiveTagElevation(int tagId, double tagFloorZM, double tagAreaPercent) {
+        if (isBlankoutActive()
+                || !Double.isFinite(tagFloorZM)
+                || !Double.isFinite(tagAreaPercent)
+                || tagAreaPercent < SensorConfig.VISION_MIN_TAG_AREA_PERCENT) {
+            return false;
+        }
+        FieldConfig.HiveCell ownCell = FieldConfig.classifyHiveTagCell(robotState.alliance, tagId);
+        if (ownCell == null) {
+            return false;
+        }
+        updateCellElevationConfirmation(ownCell, true, tagFloorZM);
+        return isHiveCellConfirmedUp(ownCell);
     }
 
     public boolean isBlankoutActive() {
@@ -421,13 +572,35 @@ public final class VisionSubsystem implements Subsystem {
             double tagAreaPercent,
             double tagDistM,
             int primaryTagId) {
+        return processAprilTagObservation(
+                rawBotposeX,
+                rawBotposeY,
+                rawHeadingRad,
+                latencyMs,
+                stalenessMs,
+                tagAreaPercent,
+                tagDistM,
+                primaryTagId,
+                ONE_INT);
+    }
+
+    public boolean processAprilTagObservation(
+            double rawBotposeX,
+            double rawBotposeY,
+            double rawHeadingRad,
+            double latencyMs,
+            long stalenessMs,
+            double tagAreaPercent,
+            double tagDistM,
+            int primaryTagId,
+            int confirmedTagCount) {
         robotState.visionMeasurementFresh = false;
         robotState.visionMeasurement.clear();
 
         if (mode != VisionMode.APRILTAG_HORIZON) {
             return false;
         }
-        if (isBlankoutActive()) {
+        if (isBlankoutActive() || robotState.isHiveSeesawInTransit()) {
             return false;
         }
         double omegaRadPerSec = robotState.robotVelocity.omega;
@@ -464,10 +637,23 @@ public final class VisionSubsystem implements Subsystem {
             return false;
         }
 
-        tryConfirmInitialHiveTag(primaryTagId);
+        if (!FieldConfig.isActiveAllianceUpTag(
+                robotState.alliance,
+                robotState.activeHiveCell,
+                primaryTagId)) {
+            return false;
+        }
+
+        if (initialHiveCheckEnabled
+                && !robotState.initialHiveTagConfirmed
+                && robotState.activeHiveCell != null) {
+            robotState.detectedInitialHiveCell = robotState.activeHiveCell;
+            robotState.initialHiveTagConfirmed = true;
+        }
 
         double wrappedHeadingRad = MathUtil.wrapAngleRad(rawHeadingRad);
         double safeDistM = Math.max(ZERO, tagDistM);
+        int safeTagCount = Math.max(ONE_INT, confirmedTagCount);
         robotState.visionMeasurement.set(
                 fieldX,
                 fieldY,
@@ -476,6 +662,7 @@ public final class VisionSubsystem implements Subsystem {
                 tagAreaPercent,
                 safeDistM,
                 primaryTagId,
+                safeTagCount,
                 true);
         robotState.visionMeasurementFresh = true;
         return true;
@@ -515,10 +702,6 @@ public final class VisionSubsystem implements Subsystem {
                 robotState.calibratedHMax = hMax;
                 robotState.calibratedSMin = sMin;
                 robotState.calibratedVMin = vMin;
-                calibration.pollenHMin = hMin;
-                calibration.pollenHMax = hMax;
-                calibration.pollenSMin = sMin;
-                calibration.pollenVMin = vMin;
                 robotState.hsvCalibrationUpdated = true;
                 hsvCalibrationRequested = false;
                 hsvCalibrationSentToCamera = false;
@@ -627,12 +810,36 @@ public final class VisionSubsystem implements Subsystem {
         long stalenessMs = result.getStaleness();
 
         List<LLResultTypes.FiducialResult> fiducials = result.getFiducialResults();
-        int primaryTagId = INVALID_TAG_ID;
-        double bestTagArea = ZERO;
         int fiducialCount = (fiducials != null) ? fiducials.size() : ZERO_INT;
+        if (fiducialCount <= ZERO_INT) {
+            robotState.visionMeasurement.clear();
+            return;
+        }
+
         double omegaRadPerSec = robotState.robotVelocity.omega;
         boolean omegaValid = Double.isFinite(omegaRadPerSec)
                 && Math.abs(omegaRadPerSec) <= SensorConfig.VISION_MAX_OMEGA_RAD_PER_SEC;
+        boolean timingValid = !blankoutActive
+                && omegaValid
+                && stalenessMs >= ZERO_LONG
+                && stalenessMs <= SensorConfig.VISION_MAX_STALENESS_MS
+                && totalLatencyMs >= ZERO
+                && totalLatencyMs <= SensorConfig.VISION_MAX_LATENCY_MS;
+
+        double pitchRad = Math.toRadians(currentPitchDeg);
+        double cosPitch = Math.cos(pitchRad);
+        double sinPitch = Math.sin(pitchRad);
+
+        boolean sawOwnDownCellTag = false;
+        boolean multiTagCorrupted = false;
+        int confirmedOwnUpCount = ZERO_INT;
+        int bestUpTagId = INVALID_TAG_ID;
+        double bestUpTagArea = ZERO;
+        boolean bestUpHasCamPos = false;
+        double bestUpCx = ZERO;
+        double bestUpCy = ZERO;
+        double bestUpCz = ZERO;
+        double bestUpCamDistM = ZERO;
 
         for (int i = ZERO_INT; i < fiducialCount; i++) {
             LLResultTypes.FiducialResult fiducial = fiducials.get(i);
@@ -641,30 +848,107 @@ public final class VisionSubsystem implements Subsystem {
             }
             int fidId = fiducial.getFiducialId();
             double area = fiducial.getTargetArea();
-            if (area >= bestTagArea) {
-                bestTagArea = area;
-                primaryTagId = fidId;
+            boolean hasCamPos = false;
+            double cx = ZERO;
+            double cy = ZERO;
+            double cz = ZERO;
+            double camDistM = ZERO;
+            double estTagFloorZ = Double.NaN;
+
+            Pose3D camPose = fiducial.getTargetPoseCameraSpace();
+            Position camPos = (camPose != null) ? camPose.getPosition() : null;
+            if (camPos != null) {
+                cx = (camPos.unit != null) ? camPos.unit.toMeters(camPos.x) : camPos.x;
+                cy = (camPos.unit != null) ? camPos.unit.toMeters(camPos.y) : camPos.y;
+                cz = (camPos.unit != null) ? camPos.unit.toMeters(camPos.z) : camPos.z;
+                if (Double.isFinite(cx) && Double.isFinite(cy) && Double.isFinite(cz) && cz > ZERO) {
+                    hasCamPos = true;
+                    camDistM = Math.hypot(cx, Math.hypot(cy, cz));
+                    double camToTagVertZ = cz * sinPitch - cy * cosPitch;
+                    estTagFloorZ = camHeightM + camToTagVertZ;
+                }
             }
-            if (!blankoutActive
-                    && omegaValid
-                    && stalenessMs >= ZERO_LONG
-                    && stalenessMs <= SensorConfig.VISION_MAX_STALENESS_MS
-                    && totalLatencyMs >= ZERO
-                    && totalLatencyMs <= SensorConfig.VISION_MAX_LATENCY_MS
-                    && area >= SensorConfig.VISION_MIN_TAG_AREA_PERCENT) {
-                tryConfirmInitialHiveTag(fidId);
+
+            FieldConfig.Alliance fidAlliance = FieldConfig.classifyHiveTagAlliance(fidId);
+            FieldConfig.HiveCell fidOwnCell = FieldConfig.classifyHiveTagCell(robotState.alliance, fidId);
+
+            if (timingValid && area >= SensorConfig.VISION_MIN_TAG_AREA_PERCENT && fidOwnCell != null) {
+                updateCellElevationConfirmation(fidOwnCell, hasCamPos, estTagFloorZ);
+            }
+
+            boolean elevationMatchesUp = !hasCamPos
+                    || estTagFloorZ >= FieldConfig.HIVE_TAG_UP_CONFIRM_MIN_Z_M;
+            boolean isExpectedOwnUp = fidOwnCell != null
+                    && (robotState.activeHiveCell == null || fidOwnCell == robotState.activeHiveCell)
+                    && elevationMatchesUp;
+
+            if (!isExpectedOwnUp) {
+                multiTagCorrupted = true;
+                if (fidAlliance == robotState.alliance && fidOwnCell != null) {
+                    sawOwnDownCellTag = true;
+                }
+            } else {
+                confirmedOwnUpCount += ONE_INT;
+                if (area >= bestUpTagArea) {
+                    bestUpTagArea = area;
+                    bestUpTagId = fidId;
+                    bestUpHasCamPos = hasCamPos;
+                    bestUpCx = cx;
+                    bestUpCy = cy;
+                    bestUpCz = cz;
+                    bestUpCamDistM = camDistM;
+                }
             }
         }
 
-        Pose3D botpose = result.getBotpose_MT2();
-        if (botpose == null || botpose.getPosition() == null || botpose.getOrientation() == null) {
-            botpose = result.getBotpose();
-        }
-        if (botpose == null || botpose.getPosition() == null || botpose.getOrientation() == null) {
+        if (bestUpTagId == INVALID_TAG_ID) {
             robotState.visionMeasurement.clear();
             return;
         }
-        if (result.getBotposeTagCount() <= ZERO_INT && primaryTagId == INVALID_TAG_ID) {
+
+        if (multiTagCorrupted) {
+            if (!bestUpHasCamPos
+                    || !FieldConfig.getHiveTagFieldPositionInto(bestUpTagId, scratchTagFieldPos)) {
+                robotState.visionMeasurement.clear();
+                return;
+            }
+            double camToTagFwd = bestUpCz * cosPitch + bestUpCy * sinPitch;
+            double camToTagLeft = -bestUpCx;
+            double robotToTagFwd = camOffsetXM + camToTagFwd;
+            double robotToTagLeft = camOffsetYM + camToTagLeft;
+            double headingRad = robotState.pose.heading;
+            double cosH = Math.cos(headingRad);
+            double sinH = Math.sin(headingRad);
+            double reconFieldX = scratchTagFieldPos.x - (robotToTagFwd * cosH - robotToTagLeft * sinH);
+            double reconFieldY = scratchTagFieldPos.y - (robotToTagFwd * sinH + robotToTagLeft * cosH);
+            double rawReconX = SensorConfig.LIMELIGHT_BOTPOSE_CENTER_ORIGIN
+                    ? reconFieldX - FieldConfig.FIELD_HALF_METERS
+                    : reconFieldX;
+            double rawReconY = SensorConfig.LIMELIGHT_BOTPOSE_CENTER_ORIGIN
+                    ? reconFieldY - FieldConfig.FIELD_HALF_METERS
+                    : reconFieldY;
+            processAprilTagObservation(
+                    rawReconX,
+                    rawReconY,
+                    headingRad,
+                    totalLatencyMs,
+                    stalenessMs,
+                    bestUpTagArea,
+                    bestUpCamDistM,
+                    bestUpTagId,
+                    ONE_INT);
+            return;
+        }
+
+        Pose3D botpose = result.getBotpose_MT2();
+        if (!isPosePopulated(botpose)) {
+            botpose = result.getBotpose();
+        }
+        if (!isPosePopulated(botpose)) {
+            robotState.visionMeasurement.clear();
+            return;
+        }
+        if (result.getBotposeTagCount() <= ZERO_INT) {
             robotState.visionMeasurement.clear();
             return;
         }
@@ -674,11 +958,17 @@ public final class VisionSubsystem implements Subsystem {
         double rawX = (pos.unit != null) ? pos.unit.toMeters(pos.x) : pos.x;
         double rawY = (pos.unit != null) ? pos.unit.toMeters(pos.y) : pos.y;
         double rawHeadingRad = orient.getYaw(AngleUnit.RADIANS);
-        double tagAreaPercent = (bestTagArea > ZERO) ? bestTagArea : result.getBotposeAvgArea();
+        double tagAreaPercent = (bestUpTagArea > ZERO) ? bestUpTagArea : result.getBotposeAvgArea();
         if (tagAreaPercent <= ZERO) {
             tagAreaPercent = result.getTa();
         }
         double tagDistM = result.getBotposeAvgDist();
+        if (tagDistM <= ZERO && bestUpCamDistM > ZERO) {
+            tagDistM = bestUpCamDistM;
+        }
+        int effectiveTagCount = Math.max(
+                ONE_INT,
+                Math.min(confirmedOwnUpCount, result.getBotposeTagCount()));
 
         processAprilTagObservation(
                 rawX,
@@ -688,7 +978,8 @@ public final class VisionSubsystem implements Subsystem {
                 stalenessMs,
                 tagAreaPercent,
                 tagDistM,
-                primaryTagId);
+                bestUpTagId,
+                effectiveTagCount);
     }
 
     private void readPollenResult(LLResult result) {
@@ -704,16 +995,42 @@ public final class VisionSubsystem implements Subsystem {
         processPollenPythonOutput(result.getPythonOutput());
     }
 
-    private void tryConfirmInitialHiveTag(int tagId) {
-        if (!initialHiveCheckEnabled || robotState.initialHiveTagConfirmed || tagId < ZERO_INT) {
+    private void updateCellElevationConfirmation(
+            FieldConfig.HiveCell cell,
+            boolean hasCamPos,
+            double estTagFloorZ) {
+        boolean confirmedElevated = !hasCamPos
+                || estTagFloorZ >= FieldConfig.HIVE_TAG_UP_CONFIRM_MIN_Z_M;
+        if (!confirmedElevated) {
+            if (cell == FieldConfig.HiveCell.AUDIENCE) {
+                consecutiveAudienceUpFrames = ZERO_INT;
+            } else {
+                consecutiveScoringUpFrames = ZERO_INT;
+            }
             return;
         }
-        FieldConfig.HiveCell cell = FieldConfig.classifyHiveTagCell(robotState.alliance, tagId);
-        if (cell != null) {
-            robotState.detectedInitialHiveCell = cell;
-            robotState.initialHiveTagConfirmed = true;
-            robotState.activeHiveCell = cell;
-            robotState.refreshActiveHiveTarget();
+        if (cell == FieldConfig.HiveCell.AUDIENCE) {
+            consecutiveAudienceUpFrames += ONE_INT;
+            consecutiveScoringUpFrames = ZERO_INT;
+            if (consecutiveAudienceUpFrames >= SensorConfig.HIVE_UP_CONFIRM_MIN_CONSECUTIVE_FRAMES) {
+                confirmedUpHiveCell = FieldConfig.HiveCell.AUDIENCE;
+                confirmedUpHiveCellAgeSec = ZERO;
+                if (initialHiveCheckEnabled && !robotState.initialHiveTagConfirmed) {
+                    robotState.detectedInitialHiveCell = cell;
+                    robotState.initialHiveTagConfirmed = true;
+                }
+            }
+        } else {
+            consecutiveScoringUpFrames += ONE_INT;
+            consecutiveAudienceUpFrames = ZERO_INT;
+            if (consecutiveScoringUpFrames >= SensorConfig.HIVE_UP_CONFIRM_MIN_CONSECUTIVE_FRAMES) {
+                confirmedUpHiveCell = FieldConfig.HiveCell.SCORING;
+                confirmedUpHiveCellAgeSec = ZERO;
+                if (initialHiveCheckEnabled && !robotState.initialHiveTagConfirmed) {
+                    robotState.detectedInitialHiveCell = cell;
+                    robotState.initialHiveTagConfirmed = true;
+                }
+            }
         }
     }
 
@@ -723,16 +1040,31 @@ public final class VisionSubsystem implements Subsystem {
         robotState.pollenVisibleCount = ZERO_INT;
     }
 
+    private static boolean isPosePopulated(Pose3D pose) {
+        if (pose == null || pose.getPosition() == null || pose.getOrientation() == null) {
+            return false;
+        }
+        Position p = pose.getPosition();
+        return Math.abs(p.x) > PITCH_CHANGE_EPSILON_DEG
+                || Math.abs(p.y) > PITCH_CHANGE_EPSILON_DEG
+                || Math.abs(p.z) > PITCH_CHANGE_EPSILON_DEG;
+    }
+
+    private double resolveModeServoNormalized(VisionMode targetMode) {
+        if (manualPitchOverrideActive) {
+            return computeServoNormalized(currentPitchDeg);
+        }
+        double modePitchDeg = (targetMode == VisionMode.POLLEN_FLOOR)
+                ? SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG
+                : SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG;
+        if (Math.abs(currentPitchDeg - modePitchDeg) <= PITCH_CHANGE_EPSILON_DEG) {
+            return computeServoNormalized(modePitchDeg);
+        }
+        return computeServoNormalized(currentPitchDeg);
+    }
+
     private double computeServoNormalized(double pitchDeg) {
-        double normalized = SensorConfig.pitchDegToServoNormalized(
-                pitchDeg,
-                calibration.limelightDatumOffsetDeg,
-                calibration.limelightServoSpanDeg,
-                calibration.limelightServoDirSign);
-        return MathUtil.clamp(
-                normalized,
-                calibration.limelightServoMinLimit,
-                calibration.limelightServoMaxLimit);
+        return SensorConfig.pitchDegToServoNormalized(pitchDeg);
     }
 
     private void populatePythonInputs() {
@@ -745,25 +1077,62 @@ public final class VisionSubsystem implements Subsystem {
                 MathUtil.clamp(robotState.calibratedVMin, ZERO, HSV_SV_MAX) + ROUND_HALF);
         double packedSV = roundedS * SensorConfig.LLROBOT_SV_PACK_SCALE + roundedV;
 
+        double safePoseX = Double.isFinite(robotState.pose.x) ? robotState.pose.x : ZERO;
+        double safePoseY = Double.isFinite(robotState.pose.y) ? robotState.pose.y : ZERO;
+        double safeHeading = Double.isFinite(robotState.pose.heading)
+                ? MathUtil.wrapAngleRad(robotState.pose.heading)
+                : ZERO;
+        double allianceSign;
+        if (!allianceFilterEnabled) {
+            allianceSign = SensorConfig.LLROBOT_ALLIANCE_UNFILTERED_SIGN;
+        } else if (robotState.alliance == FieldConfig.Alliance.BLUE) {
+            allianceSign = SensorConfig.LLROBOT_ALLIANCE_BLUE_SIGN;
+        } else {
+            allianceSign = SensorConfig.LLROBOT_ALLIANCE_RED_SIGN;
+        }
+
         pythonInputs[SensorConfig.LLROBOT_IDX_PITCH_DEG] = currentPitchDeg;
-        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_HEIGHT_M] = calibration.camHeightM;
-        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_FWD_M] = calibration.camOffsetXM;
-        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_SIDE_M] = calibration.camOffsetYM;
+        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_HEIGHT_M] = camHeightM;
+        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_FWD_M] = camOffsetXM;
+        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_SIDE_M] = camOffsetYM;
         pythonInputs[SensorConfig.LLROBOT_IDX_CAL_TRIGGER] = triggerValue;
         pythonInputs[SensorConfig.LLROBOT_IDX_H_MIN] = robotState.calibratedHMin;
         pythonInputs[SensorConfig.LLROBOT_IDX_H_MAX] = robotState.calibratedHMax;
         pythonInputs[SensorConfig.LLROBOT_IDX_SV_PACKED] = packedSV;
+        pythonInputs[SensorConfig.LLROBOT_IDX_POSE_X_M] = safePoseX;
+        pythonInputs[SensorConfig.LLROBOT_IDX_POSE_Y_M] = safePoseY;
+        pythonInputs[SensorConfig.LLROBOT_IDX_HEADING_RAD] = safeHeading;
+        pythonInputs[SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN] = allianceSign;
     }
 
-    private boolean hasPythonInputsChanged() {
-        for (int i = ZERO_INT; i < SensorConfig.LLROBOT_LENGTH; i++) {
+    private boolean haveStaticOrFilterPythonInputsChanged() {
+        for (int i = ZERO_INT; i <= SensorConfig.LLROBOT_IDX_SV_PACKED; i++) {
             double prev = lastQueuedPythonInputs[i];
             double curr = pythonInputs[i];
             if (Double.isNaN(prev) || Math.abs(curr - prev) >= PYTHON_INPUT_CHANGE_EPSILON) {
                 return true;
             }
         }
-        return false;
+        double prevAlliance = lastQueuedPythonInputs[SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN];
+        double currAlliance = pythonInputs[SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN];
+        return Double.isNaN(prevAlliance)
+                || Math.abs(currAlliance - prevAlliance) >= PYTHON_INPUT_CHANGE_EPSILON;
+    }
+
+    private boolean hasPythonPoseMovedPastDeadband() {
+        double prevX = lastQueuedPythonInputs[SensorConfig.LLROBOT_IDX_POSE_X_M];
+        double prevY = lastQueuedPythonInputs[SensorConfig.LLROBOT_IDX_POSE_Y_M];
+        double prevH = lastQueuedPythonInputs[SensorConfig.LLROBOT_IDX_HEADING_RAD];
+        if (Double.isNaN(prevX) || Double.isNaN(prevY) || Double.isNaN(prevH)) {
+            return true;
+        }
+        double dx = pythonInputs[SensorConfig.LLROBOT_IDX_POSE_X_M] - prevX;
+        double dy = pythonInputs[SensorConfig.LLROBOT_IDX_POSE_Y_M] - prevY;
+        double dHeading = Math.abs(MathUtil.angleDiffRad(
+                pythonInputs[SensorConfig.LLROBOT_IDX_HEADING_RAD],
+                prevH));
+        return Math.hypot(dx, dy) >= PYTHON_POSE_DEADBAND_M
+                || dHeading >= PYTHON_POSE_DEADBAND_RAD;
     }
 
     private void invalidateLastQueuedPythonInputs() {
