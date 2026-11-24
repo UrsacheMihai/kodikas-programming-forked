@@ -220,9 +220,11 @@ public final class TurretSubsystem implements Subsystem {
         double launchY = robotState.pose.y
                 + (turretPivotOffsetXM * sinHeading)
                 + (turretPivotOffsetYM * cosHeading);
-        boolean underCanopy = false;
+        boolean underCanopy = FieldConfig.isUnderHiveCanopy(robotState.pose.x, robotState.pose.y)
+                || FieldConfig.isUnderHiveCanopy(launchX, launchY);
         robotState.underHiveCanopy = underCanopy;
-        robotState.hiveEntranceReachable = true;
+        robotState.hiveEntranceReachable =
+                FieldConfig.isOnHiveCellEntranceSide(robotState.activeHiveCell, launchY);
 
         double targetFlywheelPower;
         boolean flywheelSettled;
