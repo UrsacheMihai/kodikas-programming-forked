@@ -220,10 +220,6 @@ public final class RobotState {
         this.pollenVisible = false;
         this.pollenRobotRelative.set(ZERO_DOUBLE, ZERO_DOUBLE);
         this.pollenVisibleCount = ZERO_INT;
-        this.calibratedHMin = SensorConfig.POLLEN_DEFAULT_H_MIN;
-        this.calibratedHMax = SensorConfig.POLLEN_DEFAULT_H_MAX;
-        this.calibratedSMin = SensorConfig.POLLEN_DEFAULT_S_MIN;
-        this.calibratedVMin = SensorConfig.POLLEN_DEFAULT_V_MIN;
         this.hsvCalibrationUpdated = false;
 
         this.shootRequested = false;
