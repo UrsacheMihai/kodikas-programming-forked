@@ -7,23 +7,26 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.Servo;
 import java.io.File;
-import org.firstinspires.ftc.teamcode.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.HardwarePorts;
 import org.firstinspires.ftc.teamcode.config.MatchSession;
+import org.firstinspires.ftc.teamcode.config.TurretConfig;
 import org.kodikas.ftclib.command.KodiScheduler;
+import org.kodikas.ftclib.hardware.CachedServo;
 import org.kodikas.ftclib.hardware.LynxHubManager;
 import org.kodikas.ftclib.hardware.PowerBudgeter;
 
 public final class BioBuzzRobot {
 
+    private static final int ZERO_INDEX = 0;
+    private static final int ONE_INT = 1;
     private static final double ZERO_DOUBLE = 0.0;
     private static final double ONE_DOUBLE = 1.0;
+    private static final String MISSING_DELIMITER = ",";
 
     private final LynxHubManager hubManager;
     private final PowerBudgeter powerBudgeter;
-    private final CalibrationStore.ActiveCalibration calibration;
     private final MatchSession.SessionData sessionData;
     private final RobotState robotState;
     private final KodiScheduler scheduler;
@@ -48,12 +51,10 @@ public final class BioBuzzRobot {
             int poseNumber,
             boolean autoMode,
             KodiScheduler externalScheduler) {
-        this.calibration = CalibrationStore.loadDefault();
-        this.calibration.validateAndSanitize();
         this.sessionData = resolveSessionData(alliance, poseNumber, autoMode);
 
         FieldConfig.Alliance resolvedAlliance = this.sessionData.resolveAlliance();
-        int resolvedPoseNumber = this.sessionData.poseNumber;
+        int resolvedPoseNumber = this.sessionData.getPoseNumber();
 
         this.hubManager = new LynxHubManager(
                 hardwareMap,
@@ -63,42 +64,93 @@ public final class BioBuzzRobot {
         this.robotState.resetForMatch(resolvedAlliance, resolvedPoseNumber, autoMode);
         this.robotState.batteryVoltage = this.hubManager.getLatestBatteryVoltage();
 
-        DcMotorEx flMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.FL_MOTOR);
-        DcMotorEx frMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.FR_MOTOR);
-        DcMotorEx blMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.BL_MOTOR);
-        DcMotorEx brMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.BR_MOTOR);
-        DcMotorEx transferMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.TRANSFER_MOTOR);
-        DcMotorEx outtakeMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.OUTTAKE_MOTOR);
-        DcMotorEx lTurretMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.L_TURRET_MOTOR);
-        DcMotorEx rTurretMotor = hardwareMap.get(DcMotorEx.class, HardwarePorts.R_TURRET_MOTOR);
+        String flPort = ChassisConfig.resolveDriveMotorPort(HardwarePorts.FL_MOTOR);
+        String frPort = ChassisConfig.resolveDriveMotorPort(HardwarePorts.FR_MOTOR);
+        String blPort = ChassisConfig.resolveDriveMotorPort(HardwarePorts.BL_MOTOR);
+        String brPort = ChassisConfig.resolveDriveMotorPort(HardwarePorts.BR_MOTOR);
+        DcMotorEx flMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, flPort);
+        DcMotorEx frMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, frPort);
+        DcMotorEx blMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, blPort);
+        DcMotorEx brMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, brPort);
+        DcMotorEx transferMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, HardwarePorts.TRANSFER_MOTOR);
+        DcMotorEx outtakeMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, HardwarePorts.OUTTAKE_MOTOR);
+        DcMotorEx lTurretMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, HardwarePorts.L_TURRET_MOTOR);
+        DcMotorEx rTurretMotor = HardwarePorts.resolveDevice(
+                hardwareMap, DcMotorEx.class, HardwarePorts.R_TURRET_MOTOR);
 
-        Servo plowServo = hardwareMap.get(Servo.class, HardwarePorts.PLOW_SERVO);
-        Servo turretServo = hardwareMap.get(Servo.class, HardwarePorts.TURRET_SERVO);
-        Servo hoodServo = hardwareMap.get(Servo.class, HardwarePorts.HOOD_SERVO);
-        Servo limelightServo = hardwareMap.get(Servo.class, HardwarePorts.LIMELIGHT_SERVO);
+        Servo plowServo = HardwarePorts.resolveDevice(
+                hardwareMap, Servo.class, HardwarePorts.PLOW_SERVO);
+        Servo turretServo = HardwarePorts.resolveDevice(
+                hardwareMap, Servo.class, HardwarePorts.TURRET_SERVO);
+        Servo hoodServo = HardwarePorts.resolveDevice(
+                hardwareMap, Servo.class, HardwarePorts.HOOD_SERVO);
+        Servo limelightServo = HardwarePorts.resolveDevice(
+                hardwareMap, Servo.class, HardwarePorts.LIMELIGHT_SERVO);
 
-        GoBildaPinpointDriver pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, HardwarePorts.PINPOINT);
-        Limelight3A limelight = hardwareMap.get(Limelight3A.class, HardwarePorts.LIMELIGHT);
-        RevColorSensorV3 colorSensor = hardwareMap.get(RevColorSensorV3.class, HardwarePorts.COLOR_SENSOR);
+        GoBildaPinpointDriver pinpoint = HardwarePorts.resolveDevice(
+                hardwareMap, GoBildaPinpointDriver.class, HardwarePorts.PINPOINT);
+        Limelight3A limelight = HardwarePorts.resolveDevice(
+                hardwareMap, Limelight3A.class, HardwarePorts.LIMELIGHT);
+        RevColorSensorV3 colorSensor = HardwarePorts.resolveDevice(
+                hardwareMap, RevColorSensorV3.class, HardwarePorts.COLOR_SENSOR);
+
+        if (hardwareMap != null) {
+            StringBuilder missingBuilder = new StringBuilder();
+            int missingCount = ZERO_INDEX;
+            missingCount += appendIfMissing(missingBuilder, flPort, flMotor);
+            missingCount += appendIfMissing(missingBuilder, frPort, frMotor);
+            missingCount += appendIfMissing(missingBuilder, blPort, blMotor);
+            missingCount += appendIfMissing(missingBuilder, brPort, brMotor);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.TRANSFER_MOTOR, transferMotor);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.OUTTAKE_MOTOR, outtakeMotor);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.L_TURRET_MOTOR, lTurretMotor);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.R_TURRET_MOTOR, rTurretMotor);
+            missingCount += appendIfMissing(missingBuilder, HardwarePorts.PLOW_SERVO, plowServo);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.TURRET_SERVO, turretServo);
+            missingCount += appendIfMissing(missingBuilder, HardwarePorts.HOOD_SERVO, hoodServo);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.LIMELIGHT_SERVO, limelightServo);
+            missingCount += appendIfMissing(missingBuilder, HardwarePorts.PINPOINT, pinpoint);
+            missingCount += appendIfMissing(missingBuilder, HardwarePorts.LIMELIGHT, limelight);
+            missingCount += appendIfMissing(
+                    missingBuilder, HardwarePorts.COLOR_SENSOR, colorSensor);
+            this.robotState.missingHardwareCount = missingCount;
+            this.robotState.missingHardwareSummary = (missingCount > ZERO_INDEX)
+                    ? missingBuilder.toString()
+                    : HardwarePorts.NONE_MISSING;
+        } else {
+            this.robotState.missingHardwareCount = ZERO_INDEX;
+            this.robotState.missingHardwareSummary = HardwarePorts.NONE_MISSING;
+        }
 
         this.localization = new LocalizationSubsystem(
                 pinpoint,
                 this.robotState,
-                this.calibration,
                 this.sessionData);
         this.vision = new VisionSubsystem(
                 limelight,
                 limelightServo,
-                this.robotState,
-                this.calibration);
+                this.robotState);
         this.turret = new TurretSubsystem(
                 lTurretMotor,
                 rTurretMotor,
                 turretServo,
                 hoodServo,
                 this.powerBudgeter,
-                this.robotState,
-                this.calibration);
+                this.hubManager,
+                this.robotState);
         this.drivetrain = new DrivetrainSubsystem(
                 flMotor,
                 frMotor,
@@ -112,41 +164,53 @@ public final class BioBuzzRobot {
                 plowServo,
                 colorSensor,
                 this.powerBudgeter,
-                this.robotState,
-                this.calibration);
+                this.robotState);
 
         this.scheduler = (externalScheduler != null) ? externalScheduler : new KodiScheduler();
         wireScheduler();
     }
 
     public BioBuzzRobot(
-            CalibrationStore.ActiveCalibration calibration,
             MatchSession.SessionData sessionData,
             IntakeTransferSubsystem.ColorProximityProbe colorProbe,
             FieldConfig.Alliance alliance,
             int poseNumber,
             boolean autoMode) {
-        this(calibration, sessionData, colorProbe, alliance, poseNumber, autoMode, null);
+        this(sessionData, colorProbe, alliance, poseNumber, autoMode, null);
     }
 
     public BioBuzzRobot(
-            CalibrationStore.ActiveCalibration calibration,
             MatchSession.SessionData sessionData,
             IntakeTransferSubsystem.ColorProximityProbe colorProbe,
             FieldConfig.Alliance alliance,
             int poseNumber,
             boolean autoMode,
             KodiScheduler externalScheduler) {
-        this.calibration = (calibration != null)
-                ? calibration
-                : new CalibrationStore.ActiveCalibration();
-        this.calibration.validateAndSanitize();
+        this(
+                sessionData,
+                colorProbe,
+                null,
+                null,
+                alliance,
+                poseNumber,
+                autoMode,
+                externalScheduler);
+    }
 
+    public BioBuzzRobot(
+            MatchSession.SessionData sessionData,
+            IntakeTransferSubsystem.ColorProximityProbe colorProbe,
+            DcMotorEx leftFlywheelMotor,
+            DcMotorEx rightFlywheelMotor,
+            FieldConfig.Alliance alliance,
+            int poseNumber,
+            boolean autoMode,
+            KodiScheduler externalScheduler) {
         if (sessionData != null) {
             this.sessionData = sessionData;
             this.sessionData.sanitize();
         } else {
-            this.sessionData = createSessionData(alliance, poseNumber);
+            this.sessionData = MatchSession.createForAllianceAndPose(alliance, poseNumber);
         }
 
         FieldConfig.Alliance resolvedAlliance = (alliance != null)
@@ -155,43 +219,57 @@ public final class BioBuzzRobot {
         int resolvedPoseNumber = (poseNumber == FieldConfig.POSE_NUMBER_SCORING
                 || poseNumber == FieldConfig.POSE_NUMBER_GARDEN)
                 ? poseNumber
-                : this.sessionData.poseNumber;
+                : this.sessionData.getPoseNumber();
 
         this.hubManager = new LynxHubManager(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
         this.powerBudgeter = new PowerBudgeter(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
         this.robotState = new RobotState();
         this.robotState.resetForMatch(resolvedAlliance, resolvedPoseNumber, autoMode);
+        this.robotState.missingHardwareCount = ZERO_INDEX;
+        this.robotState.missingHardwareSummary = HardwarePorts.NONE_MISSING;
         this.robotState.batteryVoltage = this.hubManager.getLatestBatteryVoltage();
 
         this.localization = new LocalizationSubsystem(
                 null,
                 this.robotState,
-                this.calibration,
                 this.sessionData);
         this.vision = new VisionSubsystem(
                 (Limelight3A) null,
                 (Servo) null,
-                this.robotState,
-                this.calibration);
+                this.robotState);
         this.turret = new TurretSubsystem(
+                leftFlywheelMotor,
+                rightFlywheelMotor,
+                null,
+                null,
                 this.powerBudgeter,
-                this.robotState,
-                this.calibration);
+                this.hubManager,
+                this.robotState);
         this.drivetrain = new DrivetrainSubsystem(
                 this.powerBudgeter,
                 this.robotState);
         this.intakeTransfer = new IntakeTransferSubsystem(
                 colorProbe,
                 this.powerBudgeter,
-                this.robotState,
-                this.calibration);
+                this.robotState);
 
         this.scheduler = (externalScheduler != null) ? externalScheduler : new KodiScheduler();
         wireScheduler();
     }
 
     public BioBuzzRobot(FieldConfig.Alliance alliance, int poseNumber, boolean autoMode) {
-        this(null, null, null, alliance, poseNumber, autoMode, null);
+        this(null, null, null, null, alliance, poseNumber, autoMode, null);
+    }
+
+    private static int appendIfMissing(StringBuilder builder, String portName, Object device) {
+        if (device != null) {
+            return ZERO_INDEX;
+        }
+        if (builder.length() > ZERO_INDEX) {
+            builder.append(MISSING_DELIMITER);
+        }
+        builder.append(portName);
+        return ONE_INT;
     }
 
     private void wireScheduler() {
@@ -223,30 +301,13 @@ public final class BioBuzzRobot {
             int poseNumber,
             boolean autoMode) {
         if (autoMode) {
-            return createSessionData(alliance, poseNumber);
+            return MatchSession.createForAllianceAndPose(alliance, poseNumber);
         }
         MatchSession.SessionData loaded = MatchSession.loadDefault();
-        if (!loaded.hasAutoEndPose && alliance != null) {
-            loaded.alliance = alliance.name();
-            loaded.poseNumber = (poseNumber == FieldConfig.POSE_NUMBER_SCORING)
-                    ? FieldConfig.POSE_NUMBER_SCORING
-                    : FieldConfig.POSE_NUMBER_GARDEN;
-            loaded.sanitize();
+        if (!loaded.hasAutoEndPose() && alliance != null) {
+            return MatchSession.createForAllianceAndPose(alliance, poseNumber);
         }
         return loaded;
-    }
-
-    private static MatchSession.SessionData createSessionData(
-            FieldConfig.Alliance alliance,
-            int poseNumber) {
-        MatchSession.SessionData data = new MatchSession.SessionData();
-        data.alliance = (alliance != null) ? alliance.name() : FieldConfig.Alliance.RED.name();
-        data.poseNumber = (poseNumber == FieldConfig.POSE_NUMBER_SCORING)
-                ? FieldConfig.POSE_NUMBER_SCORING
-                : FieldConfig.POSE_NUMBER_GARDEN;
-        data.hasAutoEndPose = false;
-        data.sanitize();
-        return data;
     }
 
     public void tick(double dtSeconds) {
@@ -261,7 +322,48 @@ public final class BioBuzzRobot {
         vision.stop();
     }
 
+    public void beginServoSoftStart() {
+        turret.getTurretServo().beginSoftStart();
+        turret.getHoodServo().beginSoftStart();
+        intakeTransfer.getPlowServo().beginSoftStart();
+        vision.getLimelightServo().beginSoftStart();
+    }
+
+    public void stepServoSoftStart(double dtSeconds) {
+        double safeDt = (Double.isFinite(dtSeconds) && dtSeconds > ZERO_DOUBLE)
+                ? dtSeconds
+                : CachedServo.DEFAULT_SOFT_START_DT_SEC;
+        long nowNs = System.nanoTime();
+        turret.getTurretServo().flush(nowNs, safeDt);
+        turret.getHoodServo().flush(nowNs, safeDt);
+        intakeTransfer.getPlowServo().flush(nowNs, safeDt);
+        vision.getLimelightServo().flush(nowNs, safeDt);
+    }
+
+    public void completeServoSoftStart() {
+        turret.getTurretServo().completeSoftStart();
+        turret.getHoodServo().completeSoftStart();
+        intakeTransfer.getPlowServo().completeSoftStart();
+        vision.getLimelightServo().completeSoftStart();
+    }
+
+    public void energizeLegalStartingStow() {
+        intakeTransfer.setPlowDeployed(false);
+        turret.getTurretServo().setTargetPosition(TurretConfig.TURRET_CENTER_PWM);
+        double stowedHoodPitch = TurretConfig.DEFAULT_LUT_HOOD_PITCHES[ZERO_INDEX];
+        turret.getHoodServo().setTargetPosition(stowedHoodPitch);
+        vision.setMode(VisionSubsystem.VisionMode.APRILTAG_HORIZON);
+        beginServoSoftStart();
+        completeServoSoftStart();
+        long nowNs = System.nanoTime();
+        intakeTransfer.getPlowServo().flush(nowNs, CachedServo.DEFAULT_SOFT_START_DT_SEC);
+        turret.getTurretServo().flush(nowNs, CachedServo.DEFAULT_SOFT_START_DT_SEC);
+        turret.getHoodServo().flush(nowNs, CachedServo.DEFAULT_SOFT_START_DT_SEC);
+        vision.getLimelightServo().flush(nowNs, CachedServo.DEFAULT_SOFT_START_DT_SEC);
+    }
+
     public boolean saveAutoEndPose(File sessionFile) {
+        robotState.commitPendingHiveFlips();
         return MatchSession.saveAutoEndPose(
                 sessionFile,
                 robotState.alliance,
@@ -275,10 +377,6 @@ public final class BioBuzzRobot {
 
     public PowerBudgeter getPowerBudgeter() {
         return powerBudgeter;
-    }
-
-    public CalibrationStore.ActiveCalibration getCalibration() {
-        return calibration;
     }
 
     public MatchSession.SessionData getSessionData() {
