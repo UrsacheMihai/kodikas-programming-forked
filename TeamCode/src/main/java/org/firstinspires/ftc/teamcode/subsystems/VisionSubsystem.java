@@ -901,7 +901,7 @@ public final class VisionSubsystem implements Subsystem {
             }
         }
 
-        if (bestUpTagId == INVALID_TAG_ID) {
+        if (sawOwnDownCellTag || bestUpTagId == INVALID_TAG_ID) {
             robotState.visionMeasurement.clear();
             return;
         }
