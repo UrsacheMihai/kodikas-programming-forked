@@ -319,6 +319,13 @@ public final class BioBuzzRobot {
 
     public void stop() {
         scheduler.cancelAll();
+        drivetrain.stop();
+        drivetrain.writeActuators();
+        turret.getLeftFlywheel().setTargetPower(ZERO_DOUBLE);
+        turret.getRightFlywheel().setTargetPower(ZERO_DOUBLE);
+        turret.writeActuators();
+        intakeTransfer.requestState(IntakeState.IDLE);
+        intakeTransfer.writeActuators();
         vision.stop();
     }
 
