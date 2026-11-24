@@ -2,6 +2,7 @@ package org.firstinspires.ftc.teamcode.subsystems;
 
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
+import org.firstinspires.ftc.teamcode.config.HardwarePorts;
 import org.firstinspires.ftc.teamcode.config.IntakeConfig;
 import org.firstinspires.ftc.teamcode.config.SensorConfig;
 import org.firstinspires.ftc.teamcode.config.TurretConfig;
@@ -14,6 +15,7 @@ import org.kodikas.ftclib.math.Vec2d;
 public final class RobotState {
 
     private static final int ZERO_INT = 0;
+    private static final int ONE_INT = 1;
     private static final long ZERO_LONG = 0L;
     private static final double ZERO_DOUBLE = 0.0;
 
@@ -22,6 +24,10 @@ public final class RobotState {
     public FieldConfig.HiveCell activeHiveCell = FieldConfig.HiveCell.AUDIENCE;
     public final Vec2d activeHiveTarget = new Vec2d();
     public int scoredPollenCount = ZERO_INT;
+    public int currentCellPollenCount = ZERO_INT;
+    public int hiveTipCount = ZERO_INT;
+    public int pendingHiveFlipCount = ZERO_INT;
+    public double hiveFlipSettleTimerSec = ZERO_DOUBLE;
     public boolean hiveTipped = false;
     public boolean autoMode = false;
 
@@ -53,9 +59,16 @@ public final class RobotState {
     public boolean turretForceStow = false;
     public final ShotSolution shotSolution = new ShotSolution();
     public double estimatedTurretYawRad = ZERO_DOUBLE;
-    public double commandedFlywheelPower = TurretConfig.FLYWHEEL_WARM_IDLE_POWER;
+    public double commandedFlywheelPower = ZERO_DOUBLE;
     public double commandedHoodPitch = TurretConfig.HOOD_MIN_CLAMP;
+    public double leftFlywheelRpm = ZERO_DOUBLE;
+    public double rightFlywheelRpm = ZERO_DOUBLE;
+    public boolean leftFlywheelPolarityReversed = false;
+    public boolean rightFlywheelPolarityReversed = false;
+    public boolean flywheelFaultDetected = false;
     public boolean flywheelAtScoringSpeed = false;
+    public boolean hiveEntranceReachable = true;
+    public boolean underHiveCanopy = false;
     public boolean readyToFire = false;
 
     public final ChassisSpeeds desiredDriveInput = new ChassisSpeeds();
@@ -77,7 +90,11 @@ public final class RobotState {
 
     public double batteryVoltage = IntakeConfig.NOMINAL_BATTERY_VOLTAGE;
     public boolean loadShedActive = false;
+    public boolean pinpointHealthy = true;
+    public double matchElapsedSec = ZERO_DOUBLE;
     public double loopHz = ZERO_DOUBLE;
+    public int missingHardwareCount = ZERO_INT;
+    public String missingHardwareSummary = HardwarePorts.NONE_MISSING;
 
     public RobotState() {
         resetForMatch(FieldConfig.Alliance.RED, FieldConfig.POSE_NUMBER_GARDEN, false);
@@ -87,14 +104,85 @@ public final class RobotState {
         FieldConfig.getHiveTargetInto(alliance, activeHiveCell, activeHiveTarget);
     }
 
+    public void restoreHiveStateFromSession(
+            FieldConfig.HiveCell cell,
+            int tipCount,
+            int cellPollenCount) {
+        this.activeHiveCell = (cell != null)
+                ? cell
+                : FieldConfig.getDefaultInitialHiveCell(this.alliance);
+        this.hiveTipCount = Math.max(ZERO_INT, tipCount);
+        this.currentCellPollenCount = Math.max(ZERO_INT, cellPollenCount);
+        this.pendingHiveFlipCount = ZERO_INT;
+        this.hiveFlipSettleTimerSec = ZERO_DOUBLE;
+        this.hiveTipped = (this.hiveTipCount > ZERO_INT);
+        refreshActiveHiveTarget();
+    }
+
     public void recordScoredPollen(int count) {
+        recordScoredPollen(count, false, ZERO_DOUBLE);
+    }
+
+    public void recordScoredPollen(int count, boolean deferCellFlip, double flightTofSec) {
         if (count <= ZERO_INT) {
             return;
         }
         scoredPollenCount += count;
-        if (!hiveTipped && scoredPollenCount >= FieldConfig.HIVE_TIP_THRESHOLD) {
+        currentCellPollenCount += count;
+        int effectiveTipCount = hiveTipCount + pendingHiveFlipCount;
+        int threshold = FieldConfig.getHiveTipPollenThreshold(effectiveTipCount);
+        double safeTof = (Double.isFinite(flightTofSec) && flightTofSec > ZERO_DOUBLE)
+                ? flightTofSec
+                : ZERO_DOUBLE;
+        while (currentCellPollenCount >= threshold) {
+            currentCellPollenCount -= threshold;
+            if (deferCellFlip) {
+                pendingHiveFlipCount += ONE_INT;
+                hiveFlipSettleTimerSec = Math.max(
+                        hiveFlipSettleTimerSec,
+                        safeTof + FieldConfig.HIVE_SEESAW_TIP_SETTLE_SEC);
+            } else {
+                hiveTipCount += ONE_INT;
+                hiveTipped = true;
+                activeHiveCell = FieldConfig.getOppositeHiveCell(activeHiveCell);
+                refreshActiveHiveTarget();
+            }
+            effectiveTipCount = hiveTipCount + pendingHiveFlipCount;
+            threshold = FieldConfig.getHiveTipPollenThreshold(effectiveTipCount);
+        }
+    }
+
+    public void commitPendingHiveFlips() {
+        while (pendingHiveFlipCount > ZERO_INT) {
+            pendingHiveFlipCount -= ONE_INT;
+            hiveTipCount += ONE_INT;
             hiveTipped = true;
             activeHiveCell = FieldConfig.getOppositeHiveCell(activeHiveCell);
+        }
+        refreshActiveHiveTarget();
+    }
+
+    public void stepHiveSettleTimer(double dtSeconds) {
+        if (Double.isFinite(dtSeconds) && dtSeconds > ZERO_DOUBLE && hiveFlipSettleTimerSec > ZERO_DOUBLE) {
+            hiveFlipSettleTimerSec = Math.max(ZERO_DOUBLE, hiveFlipSettleTimerSec - dtSeconds);
+        }
+    }
+
+    public boolean isHiveSeesawInTransit() {
+        return pendingHiveFlipCount > ZERO_INT || hiveFlipSettleTimerSec > ZERO_DOUBLE;
+    }
+
+    public void confirmExternalHiveTipToCell(FieldConfig.HiveCell targetCell) {
+        if (targetCell == null) {
+            return;
+        }
+        pendingHiveFlipCount = ZERO_INT;
+        hiveFlipSettleTimerSec = ZERO_DOUBLE;
+        if (activeHiveCell != targetCell) {
+            activeHiveCell = targetCell;
+            hiveTipCount = Math.max(ONE_INT, hiveTipCount + ONE_INT);
+            currentCellPollenCount = ZERO_INT;
+            hiveTipped = true;
             refreshActiveHiveTarget();
         }
     }
@@ -105,9 +193,13 @@ public final class RobotState {
                 ? FieldConfig.POSE_NUMBER_SCORING
                 : FieldConfig.POSE_NUMBER_GARDEN;
         this.autoMode = autoMode;
-        this.activeHiveCell = FieldConfig.getDefaultInitialHiveCell(this.alliance);
+        this.activeHiveCell = FieldConfig.getDefaultInitialHiveCell(this.alliance, this.poseNumber);
         refreshActiveHiveTarget();
         this.scoredPollenCount = ZERO_INT;
+        this.currentCellPollenCount = ZERO_INT;
+        this.hiveTipCount = ZERO_INT;
+        this.pendingHiveFlipCount = ZERO_INT;
+        this.hiveFlipSettleTimerSec = ZERO_DOUBLE;
         this.hiveTipped = false;
 
         FieldConfig.getStartingPoseInto(this.alliance, this.poseNumber, this.pose);
@@ -138,9 +230,16 @@ public final class RobotState {
         this.turretForceStow = false;
         this.shotSolution.clear();
         this.estimatedTurretYawRad = ZERO_DOUBLE;
-        this.commandedFlywheelPower = TurretConfig.FLYWHEEL_WARM_IDLE_POWER;
+        this.commandedFlywheelPower = ZERO_DOUBLE;
         this.commandedHoodPitch = TurretConfig.HOOD_MIN_CLAMP;
+        this.leftFlywheelRpm = ZERO_DOUBLE;
+        this.rightFlywheelRpm = ZERO_DOUBLE;
+        this.leftFlywheelPolarityReversed = false;
+        this.rightFlywheelPolarityReversed = false;
+        this.flywheelFaultDetected = false;
         this.flywheelAtScoringSpeed = false;
+        this.hiveEntranceReachable = true;
+        this.underHiveCanopy = false;
         this.readyToFire = false;
 
         this.desiredDriveInput.clear();
@@ -162,6 +261,8 @@ public final class RobotState {
 
         this.batteryVoltage = IntakeConfig.NOMINAL_BATTERY_VOLTAGE;
         this.loadShedActive = false;
+        this.pinpointHealthy = true;
+        this.matchElapsedSec = ZERO_DOUBLE;
         this.loopHz = ZERO_DOUBLE;
     }
 }
