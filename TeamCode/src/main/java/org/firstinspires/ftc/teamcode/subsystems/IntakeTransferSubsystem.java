@@ -232,9 +232,9 @@ public final class IntakeTransferSubsystem implements Subsystem {
             boolean isYellowPollen = scratchHsv[IDX_HUE] >= SensorConfig.POLLEN_MIN_HUE_DEG
                     && scratchHsv[IDX_HUE] <= SensorConfig.POLLEN_MAX_HUE_DEG
                     && scratchHsv[IDX_SAT] >= SensorConfig.POLLEN_MIN_SATURATION;
-            sensorArmedForEntry = false;
-            timeSinceLastTriggerSec = ZERO_DOUBLE;
             if (isYellowPollen) {
+                sensorArmedForEntry = false;
+                timeSinceLastTriggerSec = ZERO_DOUBLE;
                 if (intakeState == IntakeState.INTAKE) {
                     pollenCount = Math.min(FieldConfig.MAX_POLLEN_COUNT, pollenCount + ONE_INT);
                     if (pollenCount >= FieldConfig.MAX_POLLEN_COUNT) {
