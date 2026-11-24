@@ -347,7 +347,7 @@ public final class TurretSubsystem implements Subsystem {
                 boolean asymmetryFault = faultTimerSettled
                         && (maxRpm > ONE_RPM_THRESHOLD)
                         && (((maxRpm - minRpm) / maxRpm) > TurretConfig.FLYWHEEL_ASYMMETRY_FAULT_FRAC);
-                robotState.flywheelFaultDetected = false;
+                robotState.flywheelFaultDetected = bothStalledFault || asymmetryFault;
                 boolean bothAtTarget = (robotState.leftFlywheelRpm >= minAllowedRpm)
                         && (robotState.rightFlywheelRpm >= minAllowedRpm);
                 boolean spinupFallbackReady = feedOrShootActive
