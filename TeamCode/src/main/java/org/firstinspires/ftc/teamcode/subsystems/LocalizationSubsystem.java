@@ -4,9 +4,9 @@ import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit;
-import org.firstinspires.ftc.teamcode.config.CalibrationStore;
 import org.firstinspires.ftc.teamcode.config.MatchSession;
 import org.firstinspires.ftc.teamcode.config.SensorConfig;
+import org.firstinspires.ftc.teamcode.config.TurretConfig;
 import org.kodikas.ftclib.command.Subsystem;
 import org.kodikas.ftclib.localization.PoseEstimator;
 import org.kodikas.ftclib.math.Pose2d;
@@ -23,16 +23,10 @@ public final class LocalizationSubsystem implements Subsystem {
     public LocalizationSubsystem(
             GoBildaPinpointDriver pinpoint,
             RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration,
             MatchSession.SessionData sessionData) {
         this.pinpoint = pinpoint;
         this.robotState = robotState;
         this.poseEstimator = new PoseEstimator();
-
-        CalibrationStore.ActiveCalibration activeCal = (calibration != null)
-                ? calibration
-                : new CalibrationStore.ActiveCalibration();
-        activeCal.validateAndSanitize();
 
         poseEstimator.setMaxStepMetersPerTick(SensorConfig.PINPOINT_ESD_MAX_STEP_M_PER_TICK);
         poseEstimator.setVisionParameters(
@@ -42,43 +36,36 @@ public final class LocalizationSubsystem implements Subsystem {
                 SensorConfig.VISION_PITCH_BLANKOUT_SEC,
                 SensorConfig.VISION_MAX_OMEGA_DEG_PER_SEC);
         poseEstimator.setParallaxOffsets(
-                activeCal.camOffsetXM,
-                activeCal.camOffsetYM,
-                activeCal.turretPivotOffsetXM,
-                activeCal.turretPivotOffsetYM);
+                SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M,
+                SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M,
+                TurretConfig.TURRET_PIVOT_OFFSET_X_M,
+                TurretConfig.TURRET_PIVOT_OFFSET_Y_M);
 
         MatchSession.resolveInitialPoseInto(sessionData, scratchInitialPose);
-        configureHardware(activeCal, scratchInitialPose);
+        configureHardware(scratchInitialPose);
         poseEstimator.resetPose(scratchInitialPose);
         syncRobotStateFromEstimator();
     }
 
     public LocalizationSubsystem(
             RobotState robotState,
-            CalibrationStore.ActiveCalibration calibration,
             MatchSession.SessionData sessionData) {
-        this(null, robotState, calibration, sessionData);
+        this(null, robotState, sessionData);
     }
 
-    private void configureHardware(
-            CalibrationStore.ActiveCalibration activeCal,
-            Pose2d initialPose) {
+    private void configureHardware(Pose2d initialPose) {
         if (pinpoint == null) {
             return;
         }
         pinpoint.setOffsets(
-                activeCal.pinpointForwardOffsetMm,
-                activeCal.pinpointStrafeOffsetMm,
+                SensorConfig.PINPOINT_FORWARD_POD_SIDEWAYS_OFFSET_MM,
+                SensorConfig.PINPOINT_STRAFE_POD_FORWARD_OFFSET_MM,
                 DistanceUnit.MM);
         pinpoint.setEncoderResolution(SensorConfig.PINPOINT_POD_TYPE);
-        GoBildaPinpointDriver.EncoderDirection fwdDir = activeCal.pinpointForwardReversed
-                ? GoBildaPinpointDriver.EncoderDirection.REVERSED
-                : SensorConfig.PINPOINT_FORWARD_DIRECTION;
-        GoBildaPinpointDriver.EncoderDirection strafeDir = activeCal.pinpointStrafeReversed
-                ? GoBildaPinpointDriver.EncoderDirection.REVERSED
-                : SensorConfig.PINPOINT_STRAFE_DIRECTION;
-        pinpoint.setEncoderDirections(fwdDir, strafeDir);
-        pinpoint.setYawScalar(activeCal.pinpointYawScalar);
+        pinpoint.setEncoderDirections(
+                SensorConfig.PINPOINT_FORWARD_DIRECTION,
+                SensorConfig.PINPOINT_STRAFE_DIRECTION);
+        pinpoint.setYawScalar(SensorConfig.PINPOINT_DEFAULT_YAW_SCALAR);
         pinpoint.setPosX(initialPose.x, DistanceUnit.METER);
         pinpoint.setPosY(initialPose.y, DistanceUnit.METER);
         pinpoint.setHeading(initialPose.heading, AngleUnit.RADIANS);
@@ -96,6 +83,13 @@ public final class LocalizationSubsystem implements Subsystem {
             return;
         }
         pinpoint.update();
+        GoBildaPinpointDriver.DeviceStatus status = pinpoint.getDeviceStatus();
+        if (status != null) {
+            robotState.pinpointHealthy = (status == GoBildaPinpointDriver.DeviceStatus.READY);
+            if (!robotState.pinpointHealthy) {
+                poseEstimator.requestVisionHeadingReanchor();
+            }
+        }
         double rawX = pinpoint.getPosX(DistanceUnit.METER);
         double rawY = pinpoint.getPosY(DistanceUnit.METER);
         double rawHeading = pinpoint.getHeading(AngleUnit.RADIANS);
@@ -152,6 +146,12 @@ public final class LocalizationSubsystem implements Subsystem {
             pinpoint.setHeading(headingRad, AngleUnit.RADIANS);
         }
         syncRobotStateFromEstimator();
+    }
+
+    public void recalibrateImu() {
+        if (pinpoint != null) {
+            pinpoint.recalibrateIMU();
+        }
     }
 
     public PoseEstimator getPoseEstimator() {
