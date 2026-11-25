@@ -50,8 +50,8 @@ public final class AutoTrajectories {
     public static final double SOLO_TRANSIT_CTRL1_Y_M = 0.90;
     public static final double SOLO_TRANSIT_CTRL2_X_M = 0.78;
     public static final double SOLO_TRANSIT_CTRL2_Y_M = 1.95;
-    public static final double SOLO_SHOT_2_X_M = 0.86;
-    public static final double SOLO_SHOT_2_Y_M = 2.48;
+    public static final double SOLO_SHOT_2_X_M = 0.88;
+    public static final double SOLO_SHOT_2_Y_M = 2.62;
     public static final double SOLO_SHOT_2_HEADING_RAD = -0.35;
 
     public static final double AUDIENCE_FLOWER_Y_M = FieldConfig.FLOWER_RED_AUDIENCE_Y_M;
@@ -65,8 +65,8 @@ public final class AutoTrajectories {
     public static final double SOLO_AUD_TO_SHOT_START_TAN_Y_M = -0.15;
     public static final double SOLO_AUD_TO_SHOT_END_TAN_X_M = 0.45;
     public static final double SOLO_AUD_TO_SHOT_END_TAN_Y_M = -0.15;
-    public static final double SOLO_SHOT_4_X_M = 0.84;
-    public static final double SOLO_SHOT_4_Y_M = 1.18;
+    public static final double SOLO_SHOT_4_X_M = 0.86;
+    public static final double SOLO_SHOT_4_Y_M = 1.04;
     public static final double SOLO_SHOT_4_HEADING_RAD = 0.45;
 
     public static final double SCORING_FLOWER_X_M = FieldConfig.FLOWER_RED_SCORING_X_M;
