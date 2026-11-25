@@ -6,20 +6,35 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import org.firstinspires.ftc.teamcode.config.CalibrationStore;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
+import org.firstinspires.ftc.robotcore.external.navigation.Position;
+import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
+import org.firstinspires.ftc.robotcore.internal.usb.EthernetOverUsbSerialNumber;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.SensorConfig;
 import org.firstinspires.ftc.teamcode.subsystems.RobotState;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.kodikas.ftclib.hardware.CachedServo;
+import org.kodikas.ftclib.math.Vec2d;
 
 public final class VisionAssetsAndSubsystemTest {
 
@@ -28,6 +43,7 @@ public final class VisionAssetsAndSubsystemTest {
     private static final String VPR_FILE_NAME = "Pollen_Detection.vpr";
     private static final String APRILTAG_VPR_FILE_NAME = "AprilTag_Horizon.vpr";
     private static final String SNAPSCRIPT_FILE_NAME = "pollen_snapscript.py";
+    private static final String FMAP_FILE_NAME = "biobuzz_tu09.fmap";
 
     private static final String EXPECTED_BOT_TYPE = "mecanum";
     private static final String EXPECTED_PIPELINE_TYPE = "pipe_python";
@@ -135,7 +151,48 @@ public final class VisionAssetsAndSubsystemTest {
     private static final double TEST_DT_FIFTEEN_MS = 0.015;
     private static final double TEST_HEADING_STEP_LARGE_DEG = 5.0;
     private static final double TEST_HEADING_STEP_TINY_DEG = 5.2;
+    private static final double EXPECTED_APRILTAG_SERVO_NORM = 0.065;
+    private static final double EXPECTED_POLLEN_SERVO_NORM = 0.215;
+    private static final double EXPECTED_DATUM_SERVO_NORM = 0.500;
+    private static final double EXPECTED_DATUM_OFFSET_DEG = -124.75;
+    private static final double EXPECTED_APRILTAG_PITCH_DEG = 27.5;
+    private static final double EXPECTED_POLLEN_PITCH_DEG = -25.0;
+    private static final long TEST_RESULT_TIMESTAMP_NS = 1_000_000_000L;
+    private static final double TEST_ZERO_VAL = 0.0;
+    private static final double TEST_FALLBACK_POSE_X = -1.05;
+    private static final double TEST_FALLBACK_POSE_Y = -0.65;
+    private static final double TEST_FALLBACK_TAG_AREA = 1.25;
+    private static final double TEST_FALLBACK_TAG_DIST = 1.45;
+    private static final int TEST_POLL_RATE_HZ = 60;
     private static final double TEST_HEADING_STEP_OUTSIDE_DEADBAND_DEG = 6.7;
+    private static final int FMAP_EXPECTED_TAG_COUNT = 16;
+    private static final int FMAP_MIN_TAG_ID = 30;
+    private static final int FMAP_MAX_TAG_ID = 45;
+    private static final int FMAP_MATRIX_LENGTH = 16;
+    private static final int IDX_M00 = 0;
+    private static final int IDX_M01 = 1;
+    private static final int IDX_M02 = 2;
+    private static final int IDX_M03 = 3;
+    private static final int IDX_M10 = 4;
+    private static final int IDX_M11 = 5;
+    private static final int IDX_M12 = 6;
+    private static final int IDX_M13 = 7;
+    private static final int IDX_M20 = 8;
+    private static final int IDX_M21 = 9;
+    private static final int IDX_M22 = 10;
+    private static final int IDX_M23 = 11;
+    private static final double TEST_RECON_ROBOT_X_M = 0.75;
+    private static final double TEST_RECON_ROBOT_Y_M = 1.4366;
+    private static final double LOOSE_RECON_EPS = 1.0e-4;
+    private static final long SECOND_RESULT_TIMESTAMP_NS = 2_000_000_000L;
+    private static final long THIRD_RESULT_TIMESTAMP_NS = 3_000_000_000L;
+    private static final int EXPECTED_LLROBOT_LENGTH = 12;
+    private static final double TEST_POSE_X_ONE_M = 0.85;
+    private static final double TEST_POSE_Y_ONE_M = 1.15;
+    private static final double TEST_POSE_H_ONE_RAD = 0.25;
+    private static final double TEST_POSE_X_STEP_LARGE_M = 0.90;
+    private static final double TEST_POSE_X_STEP_TINY_M = 0.903;
+    private static final double TEST_POSE_X_STEP_NEXT_M = 0.95;
 
     @Test
     public void vprAssetParsesViaGsonAndMatchesAllVisRequirements() throws IOException {
@@ -244,6 +301,7 @@ public final class VisionAssetsAndSubsystemTest {
         String rawJson = new String(Files.readAllBytes(vprFile.toPath()), StandardCharsets.UTF_8);
         JsonObject json = new Gson().fromJson(rawJson, JsonObject.class);
         assertNotNull(json);
+
         assertEquals(EXPECTED_VPR_KEY_COUNT, json.size());
         assertEquals(EXPECTED_APRILTAG_DESC, json.get("desc").getAsString());
         assertEquals(EXPECTED_APRILTAG_PIPELINE_TYPE, json.get("pipeline_type").getAsString());
@@ -272,7 +330,11 @@ public final class VisionAssetsAndSubsystemTest {
         assertTrue(source.contains("llpython = ["));
         assertTrue(source.contains("LLROBOT_MIN_FIELD_FILTER_LEN = 12"));
         assertTrue(source.contains("HIVE_CANOPY_MIN_X_M = 1.1205"));
+        assertTrue(source.contains("HIVE_CANOPY_MAX_X_M = 2.5370"));
+        assertTrue(source.contains("HIVE_CANOPY_MIN_Y_M = 1.2540"));
+        assertTrue(source.contains("HIVE_CANOPY_MAX_Y_M = 2.4035"));
         assertTrue(source.contains("ALLIANCE_MIDLINE_X_M = 1.82875"));
+        assertTrue(source.contains("BALL_MIDLINE_CLEARANCE_M = 0.187795"));
 
         double halfW = TEST_IMAGE_WIDTH * HALF;
         double halfH = TEST_IMAGE_HEIGHT * HALF;
@@ -298,9 +360,8 @@ public final class VisionAssetsAndSubsystemTest {
     @Test
     public void teleOpDefaultsToAprilTagHorizonAndHoldsUpPitchRelativeToDatum() {
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
-        CachedServo servo = createTestServo(calibration);
-        VisionSubsystem vision = new VisionSubsystem((Limelight3A) null, servo, robotState, calibration);
+        CachedServo servo = createTestServo();
+        VisionSubsystem vision = new VisionSubsystem((Limelight3A) null, servo, robotState);
 
         assertEquals(VisionSubsystem.SUBSYSTEM_ID, vision.subsystemId());
         assertEquals(VisionSubsystem.VisionMode.APRILTAG_HORIZON, vision.getMode());
@@ -309,13 +370,16 @@ public final class VisionAssetsAndSubsystemTest {
                 vision.getCurrentPitchDeg(),
                 EPSILON);
 
-        double expectedServoUp = SensorConfig.pitchDegToServoNormalized(
-                SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG,
-                SensorConfig.LIMELIGHT_SERVO_DATUM_OFFSET_DEG,
-                SensorConfig.LIMELIGHT_SERVO_SPAN_DEG,
-                SensorConfig.LIMELIGHT_SERVO_DIRECTION_SIGN);
+        assertEquals(EXPECTED_APRILTAG_SERVO_NORM, SensorConfig.LIMELIGHT_APRILTAG_SERVO_NORM, EPSILON);
+        assertEquals(EXPECTED_POLLEN_SERVO_NORM, SensorConfig.LIMELIGHT_POLLEN_SERVO_NORM, EPSILON);
+        assertEquals(EXPECTED_DATUM_SERVO_NORM, SensorConfig.LIMELIGHT_SERVO_DATUM_NORMALIZED, EPSILON);
+        assertEquals(EXPECTED_DATUM_OFFSET_DEG, SensorConfig.LIMELIGHT_SERVO_DATUM_OFFSET_DEG, EPSILON);
+        assertEquals(EXPECTED_APRILTAG_PITCH_DEG, SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG, EPSILON);
+        assertEquals(EXPECTED_POLLEN_PITCH_DEG, SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG, EPSILON);
+
+        double expectedServoUp = SensorConfig.LIMELIGHT_APRILTAG_SERVO_NORM;
         assertEquals(expectedServoUp, vision.getTargetServoNormalized(), EPSILON);
-        assertTrue(vision.getTargetServoNormalized() > SensorConfig.LIMELIGHT_SERVO_DATUM_NORMALIZED);
+        assertTrue(vision.getTargetServoNormalized() < SensorConfig.LIMELIGHT_SERVO_DATUM_NORMALIZED);
         assertFalse(vision.isBlankoutActive());
 
         for (int i = FIRST_INDEX; i < TELEOP_TICK_COUNT; i++) {
@@ -332,9 +396,8 @@ public final class VisionAssetsAndSubsystemTest {
     @Test
     public void modeSwitchToPollenFloorEnforcesBlankoutAndSetsDownPitchFromDatum() {
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
-        CachedServo servo = createTestServo(calibration);
-        VisionSubsystem vision = new VisionSubsystem((Limelight3A) null, servo, robotState, calibration);
+        CachedServo servo = createTestServo();
+        VisionSubsystem vision = new VisionSubsystem((Limelight3A) null, servo, robotState);
 
         vision.setMode(VisionSubsystem.VisionMode.POLLEN_FLOOR);
         assertEquals(VisionSubsystem.VisionMode.POLLEN_FLOOR, vision.getMode());
@@ -343,11 +406,7 @@ public final class VisionAssetsAndSubsystemTest {
                 vision.getCurrentPitchDeg(),
                 EPSILON);
 
-        double expectedServoDown = SensorConfig.pitchDegToServoNormalized(
-                SensorConfig.LIMELIGHT_POLLEN_DOWN_PITCH_DEG,
-                SensorConfig.LIMELIGHT_SERVO_DATUM_OFFSET_DEG,
-                SensorConfig.LIMELIGHT_SERVO_SPAN_DEG,
-                SensorConfig.LIMELIGHT_SERVO_DIRECTION_SIGN);
+        double expectedServoDown = SensorConfig.LIMELIGHT_POLLEN_SERVO_NORM;
         assertEquals(expectedServoDown, vision.getTargetServoNormalized(), EPSILON);
         assertTrue(vision.getTargetServoNormalized() < SensorConfig.LIMELIGHT_SERVO_DATUM_NORMALIZED);
         assertTrue(vision.isBlankoutActive());
@@ -414,12 +473,10 @@ public final class VisionAssetsAndSubsystemTest {
     @Test
     public void omegaGateRejectsHighSpinAndAcceptsSafeAngularRate() {
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
         VisionSubsystem vision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                robotState,
-                calibration);
+                createTestServo(),
+                robotState);
 
         robotState.robotVelocity.omega = Math.toRadians(TEST_OMEGA_EXCESS_DEG_PER_SEC);
         boolean acceptedHighSpin = vision.processAprilTagObservation(
@@ -454,12 +511,10 @@ public final class VisionAssetsAndSubsystemTest {
     public void centerOriginBlueQuadrantBotposeTransformAndQualityGatesWork() {
         RobotState robotState = new RobotState();
         robotState.resetForMatch(FieldConfig.Alliance.BLUE, FieldConfig.POSE_NUMBER_GARDEN, false);
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
         VisionSubsystem vision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                robotState,
-                calibration);
+                createTestServo(),
+                robotState);
 
         boolean acceptedBlue = vision.processAprilTagObservation(
                 TEST_BLUE_RAW_X,
@@ -514,18 +569,26 @@ public final class VisionAssetsAndSubsystemTest {
 
     @Test
     public void fastAutoInitialHiveAprilTagCheckConfirmsRedAudienceAndBlueScoring() {
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
-
         RobotState redState = new RobotState();
-        redState.resetForMatch(FieldConfig.Alliance.RED, FieldConfig.POSE_NUMBER_GARDEN, true);
-        redState.activeHiveCell = FieldConfig.HiveCell.SCORING;
-        redState.refreshActiveHiveTarget();
+        redState.resetForMatch(FieldConfig.Alliance.RED, FieldConfig.POSE_NUMBER_SCORING, true);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, redState.activeHiveCell);
         VisionSubsystem redVision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                redState,
-                calibration);
+                createTestServo(),
+                redState);
         redVision.enableInitialHiveCheck(true);
+
+        assertFalse(redVision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_SCORING_TAG_IDS[FIRST_INDEX]));
+        assertFalse(redState.initialHiveTagConfirmed);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, redState.activeHiveCell);
 
         assertTrue(redVision.processAprilTagObservation(
                 TEST_RED_RAW_X,
@@ -543,15 +606,25 @@ public final class VisionAssetsAndSubsystemTest {
         assertEquals(FieldConfig.HIVE_AUDIENCE_CELL_Y_M, redState.activeHiveTarget.y, EPSILON);
 
         RobotState blueState = new RobotState();
-        blueState.resetForMatch(FieldConfig.Alliance.BLUE, FieldConfig.POSE_NUMBER_GARDEN, true);
-        blueState.activeHiveCell = FieldConfig.HiveCell.AUDIENCE;
-        blueState.refreshActiveHiveTarget();
+        blueState.resetForMatch(FieldConfig.Alliance.BLUE, FieldConfig.POSE_NUMBER_SCORING, true);
+        assertEquals(FieldConfig.HiveCell.SCORING, blueState.activeHiveCell);
         VisionSubsystem blueVision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                blueState,
-                calibration);
+                createTestServo(),
+                blueState);
         blueVision.enableInitialHiveCheck(true);
+
+        assertFalse(blueVision.processAprilTagObservation(
+                TEST_BLUE_RAW_X,
+                TEST_BLUE_RAW_Y,
+                Math.PI,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.BLUE_AUDIENCE_TAG_IDS[FIRST_INDEX]));
+        assertFalse(blueState.initialHiveTagConfirmed);
+        assertEquals(FieldConfig.HiveCell.SCORING, blueState.activeHiveCell);
 
         assertTrue(blueVision.processAprilTagObservation(
                 TEST_BLUE_RAW_X,
@@ -570,14 +643,12 @@ public final class VisionAssetsAndSubsystemTest {
     }
 
     @Test
-    public void oneTapHsvCalibrationUpdatesRobotStateAndCalibrationFromPythonOutput() {
+    public void oneTapHsvCalibrationUpdatesRobotStateFromPythonOutput() {
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
         VisionSubsystem vision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                robotState,
-                calibration);
+                createTestServo(),
+                robotState);
 
         vision.requestHsvCalibration();
         assertEquals(VisionSubsystem.VisionMode.POLLEN_FLOOR, vision.getMode());
@@ -617,10 +688,6 @@ public final class VisionAssetsAndSubsystemTest {
         assertEquals(TEST_CAL_H_MAX, robotState.calibratedHMax, EPSILON);
         assertEquals(TEST_CAL_S_MIN, robotState.calibratedSMin, EPSILON);
         assertEquals(TEST_CAL_V_MIN, robotState.calibratedVMin, EPSILON);
-        assertEquals(TEST_CAL_H_MIN, calibration.pollenHMin, EPSILON);
-        assertEquals(TEST_CAL_H_MAX, calibration.pollenHMax, EPSILON);
-        assertEquals(TEST_CAL_S_MIN, calibration.pollenSMin, EPSILON);
-        assertEquals(TEST_CAL_V_MIN, calibration.pollenVMin, EPSILON);
         assertEquals(
                 CAL_TRIGGER_INACTIVE,
                 vision.getPythonInput(SensorConfig.LLROBOT_IDX_CAL_TRIGGER),
@@ -636,12 +703,10 @@ public final class VisionAssetsAndSubsystemTest {
     @Test
     public void oneTapHsvCalibrationSucceedsWhenZeroContoursMatchOldThresholds() {
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
         VisionSubsystem vision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                robotState,
-                calibration);
+                createTestServo(),
+                robotState);
 
         vision.requestHsvCalibration();
         vision.readSensors(TEST_DT_FIFTY_MS);
@@ -681,10 +746,6 @@ public final class VisionAssetsAndSubsystemTest {
         assertEquals(TEST_SHIFTED_CAL_H_MAX, robotState.calibratedHMax, EPSILON);
         assertEquals(TEST_SHIFTED_CAL_S_MIN, robotState.calibratedSMin, EPSILON);
         assertEquals(TEST_SHIFTED_CAL_V_MIN, robotState.calibratedVMin, EPSILON);
-        assertEquals(TEST_SHIFTED_CAL_H_MIN, calibration.pollenHMin, EPSILON);
-        assertEquals(TEST_SHIFTED_CAL_H_MAX, calibration.pollenHMax, EPSILON);
-        assertEquals(TEST_SHIFTED_CAL_S_MIN, calibration.pollenSMin, EPSILON);
-        assertEquals(TEST_SHIFTED_CAL_V_MIN, calibration.pollenVMin, EPSILON);
         assertEquals(
                 CAL_TRIGGER_INACTIVE,
                 vision.getPythonInput(SensorConfig.LLROBOT_IDX_CAL_TRIGGER),
@@ -705,13 +766,12 @@ public final class VisionAssetsAndSubsystemTest {
 
     @Test
     public void writeActuatorsQueuesDirtyOnlyPythonInputsAndRateLimitedOrientation() {
+        assertEquals(EXPECTED_LLROBOT_LENGTH, SensorConfig.LLROBOT_LENGTH);
         RobotState robotState = new RobotState();
-        CalibrationStore.ActiveCalibration calibration = new CalibrationStore.ActiveCalibration();
         VisionSubsystem vision = new VisionSubsystem(
                 (Limelight3A) null,
-                createTestServo(calibration),
-                robotState,
-                calibration);
+                createTestServo(),
+                robotState);
 
         robotState.pose.heading = TEST_HEADING_ZERO;
         vision.readSensors(TEST_DT_TEN_MS);
@@ -770,14 +830,602 @@ public final class VisionAssetsAndSubsystemTest {
             vision.writeActuators();
         }
         assertEquals(EXPECTED_QUEUE_COUNT_TWO, vision.getPythonInputsQueueCount());
+
+        robotState.pose.set(TEST_POSE_X_ONE_M, TEST_POSE_Y_ONE_M, TEST_POSE_H_ONE_RAD);
+        vision.compute(TEST_DT_TEN_MS);
+        assertEquals(TEST_POSE_X_ONE_M, vision.getPythonInput(SensorConfig.LLROBOT_IDX_POSE_X_M), EPSILON);
+        assertEquals(TEST_POSE_Y_ONE_M, vision.getPythonInput(SensorConfig.LLROBOT_IDX_POSE_Y_M), EPSILON);
+        assertEquals(TEST_POSE_H_ONE_RAD, vision.getPythonInput(SensorConfig.LLROBOT_IDX_HEADING_RAD), EPSILON);
+        assertEquals(
+                SensorConfig.LLROBOT_ALLIANCE_RED_SIGN,
+                vision.getPythonInput(SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN),
+                EPSILON);
+
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.writeActuators();
+        assertEquals(EXPECTED_QUEUE_COUNT_THREE, vision.getPythonInputsQueueCount());
+
+        robotState.pose.x = TEST_POSE_X_STEP_LARGE_M;
+        for (int i = FIRST_INDEX; i < RATE_LIMIT_SUB_TICKS; i++) {
+            vision.readSensors(TEST_DT_TEN_MS);
+            vision.compute(TEST_DT_TEN_MS);
+            vision.writeActuators();
+        }
+        assertEquals(EXPECTED_QUEUE_COUNT_THREE, vision.getPythonInputsQueueCount());
+
+        vision.readSensors(TEST_DT_FIFTEEN_MS);
+        vision.compute(TEST_DT_FIFTEEN_MS);
+        vision.writeActuators();
+        long countAfterPoseMove = vision.getPythonInputsQueueCount();
+        assertEquals(EXPECTED_QUEUE_COUNT_THREE + EXPECTED_QUEUE_COUNT_ONE, countAfterPoseMove);
+
+        robotState.pose.x = TEST_POSE_X_STEP_TINY_M;
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.writeActuators();
+        assertEquals(countAfterPoseMove, vision.getPythonInputsQueueCount());
+
+        robotState.pose.x = TEST_POSE_X_STEP_NEXT_M;
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.writeActuators();
+        assertEquals(countAfterPoseMove + EXPECTED_QUEUE_COUNT_ONE, vision.getPythonInputsQueueCount());
+
+        robotState.alliance = FieldConfig.Alliance.BLUE;
+        vision.compute(TEST_DT_TEN_MS);
+        assertEquals(
+                SensorConfig.LLROBOT_ALLIANCE_BLUE_SIGN,
+                vision.getPythonInput(SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN),
+                EPSILON);
+        vision.writeActuators();
+        assertEquals(countAfterPoseMove + EXPECTED_QUEUE_COUNT_TWO, vision.getPythonInputsQueueCount());
+
+        vision.setAllianceFilterEnabled(false);
+        assertEquals(
+                SensorConfig.LLROBOT_ALLIANCE_UNFILTERED_SIGN,
+                vision.getPythonInput(SensorConfig.LLROBOT_IDX_ALLIANCE_SIGN),
+                EPSILON);
+        vision.writeActuators();
+        assertEquals(countAfterPoseMove + EXPECTED_QUEUE_COUNT_THREE, vision.getPythonInputsQueueCount());
     }
 
-    private static CachedServo createTestServo(CalibrationStore.ActiveCalibration calibration) {
+    @Test
+    public void mt2ZeroPoseFallsBackToStandardBotposeInReadSensors() throws JSONException {
+        RobotState robotState = new RobotState();
+        CachedServo servo = createTestServo();
+
+        Pose3D zeroMt2Pose = new Pose3D(
+                new Position(DistanceUnit.METER, TEST_ZERO_VAL, TEST_ZERO_VAL, TEST_ZERO_VAL, ZERO_LONG),
+                new YawPitchRollAngles(AngleUnit.RADIANS, TEST_ZERO_VAL, TEST_ZERO_VAL, TEST_ZERO_VAL, ZERO_LONG));
+        Pose3D validMt1Pose = new Pose3D(
+                new Position(DistanceUnit.METER, TEST_FALLBACK_POSE_X, TEST_FALLBACK_POSE_Y, TEST_ZERO_VAL, ZERO_LONG),
+                new YawPitchRollAngles(AngleUnit.RADIANS, TEST_ZERO_VAL, TEST_ZERO_VAL, TEST_ZERO_VAL, ZERO_LONG));
+
+        LLResultTypes.FiducialResult validRedUpFiducial = createTestFiducial(
+                FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX],
+                TEST_FALLBACK_TAG_AREA,
+                null);
+
+        LLResult fakeResult = new LLResult(new JSONObject()) {
+            @Override
+            public boolean isValid() {
+                return true;
+            }
+
+            @Override
+            public int getPipelineIndex() {
+                return SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
+            }
+
+            @Override
+            public long getControlHubTimeStampNanos() {
+                return TEST_RESULT_TIMESTAMP_NS;
+            }
+
+            @Override
+            public long getStaleness() {
+                return TEST_VALID_STALENESS_MS;
+            }
+
+            @Override
+            public double getCaptureLatency() {
+                return TEST_VALID_LATENCY_MS;
+            }
+
+            @Override
+            public double getTargetingLatency() {
+                return TEST_ZERO_VAL;
+            }
+
+            @Override
+            public double getParseLatency() {
+                return TEST_ZERO_VAL;
+            }
+
+            @Override
+            public int getBotposeTagCount() {
+                return EXPECTED_ONE_INT;
+            }
+
+            @Override
+            public double getBotposeAvgArea() {
+                return TEST_FALLBACK_TAG_AREA;
+            }
+
+            @Override
+            public double getBotposeAvgDist() {
+                return TEST_FALLBACK_TAG_DIST;
+            }
+
+            @Override
+            public List<LLResultTypes.FiducialResult> getFiducialResults() {
+                return Collections.singletonList(validRedUpFiducial);
+            }
+
+            @Override
+            public Pose3D getBotpose_MT2() {
+                return zeroMt2Pose;
+            }
+
+            @Override
+            public Pose3D getBotpose() {
+                return validMt1Pose;
+            }
+        };
+
+        Limelight3A fakeLimelight = new Limelight3A(
+                EthernetOverUsbSerialNumber.fromIpAddress("127.0.0.1", "lo"),
+                "fake",
+                InetAddress.getLoopbackAddress()) {
+            @Override
+            public synchronized void setPollRateHz(int rateHz) {
+                assertEquals(TEST_POLL_RATE_HZ, rateHz);
+            }
+
+            @Override
+            public synchronized void start() {
+            }
+
+            @Override
+            public synchronized void stop() {
+            }
+
+            @Override
+            public boolean isConnected() {
+                return true;
+            }
+
+            @Override
+            public LLResult getLatestResult() {
+                return fakeResult;
+            }
+        };
+
+        VisionSubsystem vision = new VisionSubsystem(fakeLimelight, servo, robotState);
+        try {
+            vision.readSensors(TEST_DT_TEN_MS);
+            assertTrue(robotState.visionMeasurementFresh);
+            assertTrue(robotState.visionMeasurement.valid);
+            assertEquals(
+                    TEST_FALLBACK_POSE_X + FieldConfig.FIELD_HALF_METERS,
+                    robotState.visionMeasurement.measuredFieldPose.x,
+                    EPSILON);
+            assertEquals(
+                    TEST_FALLBACK_POSE_Y + FieldConfig.FIELD_HALF_METERS,
+                    robotState.visionMeasurement.measuredFieldPose.y,
+                    EPSILON);
+        } finally {
+            vision.stop();
+        }
+    }
+
+    @Test
+    public void fmapAssetHasOrthonormalThirtyDegreeTagMatricesForAllSixteenTags() throws IOException {
+        File fmapFile = resolveAssetFile(FMAP_FILE_NAME);
+        assertTrue(fmapFile.exists());
+        String rawJson = new String(Files.readAllBytes(fmapFile.toPath()), StandardCharsets.UTF_8);
+        JsonObject json = new Gson().fromJson(rawJson, JsonObject.class);
+        assertNotNull(json);
+
+        JsonArray fiducials = json.getAsJsonArray("fiducials");
+        assertNotNull(fiducials);
+        assertEquals(FMAP_EXPECTED_TAG_COUNT, fiducials.size());
+
+        double cos30 = Math.cos(Math.toRadians(FieldConfig.HIVE_TILT_ANGLE_DEG));
+        double sin30 = Math.sin(Math.toRadians(FieldConfig.HIVE_TILT_ANGLE_DEG));
+        boolean[] seen = new boolean[FMAP_EXPECTED_TAG_COUNT];
+
+        for (int i = FIRST_INDEX; i < fiducials.size(); i++) {
+            JsonObject fid = fiducials.get(i).getAsJsonObject();
+            int tagId = fid.get("id").getAsInt();
+            assertTrue(tagId >= FMAP_MIN_TAG_ID && tagId <= FMAP_MAX_TAG_ID);
+            seen[tagId - FMAP_MIN_TAG_ID] = true;
+
+            JsonArray m = fid.getAsJsonArray("transform");
+            assertNotNull(m);
+            assertEquals(FMAP_MATRIX_LENGTH, m.size());
+
+            double c0x = m.get(IDX_M00).getAsDouble();
+            double c0y = m.get(IDX_M10).getAsDouble();
+            double c0z = m.get(IDX_M20).getAsDouble();
+            double c1x = m.get(IDX_M01).getAsDouble();
+            double c1y = m.get(IDX_M11).getAsDouble();
+            double c1z = m.get(IDX_M21).getAsDouble();
+            double c2x = m.get(IDX_M02).getAsDouble();
+            double c2y = m.get(IDX_M12).getAsDouble();
+            double c2z = m.get(IDX_M22).getAsDouble();
+
+            assertEquals(EXPECTED_ONE_DOUBLE, c0x * c0x + c0y * c0y + c0z * c0z, EPSILON);
+            assertEquals(EXPECTED_ONE_DOUBLE, c1x * c1x + c1y * c1y + c1z * c1z, EPSILON);
+            assertEquals(EXPECTED_ONE_DOUBLE, c2x * c2x + c2y * c2y + c2z * c2z, EPSILON);
+            assertEquals(EXPECTED_ZERO_DOUBLE, c0x * c1x + c0y * c1y + c0z * c1z, EPSILON);
+            assertEquals(EXPECTED_ZERO_DOUBLE, c0x * c2x + c0y * c2y + c0z * c2z, EPSILON);
+            assertEquals(EXPECTED_ZERO_DOUBLE, c1x * c2x + c1y * c2y + c1z * c2z, EPSILON);
+
+            double det = c0x * (c1y * c2z - c1z * c2y)
+                    - c1x * (c0y * c2z - c0z * c2y)
+                    + c2x * (c0y * c1z - c0z * c1y);
+            assertEquals(EXPECTED_ONE_DOUBLE, det, EPSILON);
+
+            assertEquals(sin30, c1z, EPSILON);
+
+            boolean isScoring = FieldConfig.classifyHiveTagCell(FieldConfig.Alliance.RED, tagId)
+                    == FieldConfig.HiveCell.SCORING
+                    || FieldConfig.classifyHiveTagCell(FieldConfig.Alliance.BLUE, tagId)
+                    == FieldConfig.HiveCell.SCORING;
+            assertEquals(EXPECTED_ZERO_DOUBLE, c2x, EPSILON);
+            assertEquals(isScoring ? sin30 : -sin30, c2y, EPSILON);
+            assertEquals(-cos30, c2z, EPSILON);
+
+            double ty = m.get(IDX_M13).getAsDouble();
+            double tz = m.get(IDX_M23).getAsDouble();
+            assertEquals(FieldConfig.HIVE_TAG_UP_Z_M, tz, LOOSE_RECON_EPS);
+            assertEquals(FieldConfig.HIVE_TAG_UP_Y_OFFSET_M, Math.abs(ty), LOOSE_RECON_EPS);
+            assertTrue(m.get(IDX_M03).getAsDouble() != EXPECTED_ZERO_DOUBLE);
+        }
+
+        for (int i = FIRST_INDEX; i < FMAP_EXPECTED_TAG_COUNT; i++) {
+            assertTrue(seen[i]);
+        }
+    }
+
+    @Test
+    public void seesawAwareGatingRejectsDownCellAndOpposingAllianceTags() {
+        RobotState redState = new RobotState();
+        redState.resetForMatch(FieldConfig.Alliance.RED, FieldConfig.POSE_NUMBER_GARDEN, false);
+        VisionSubsystem vision = new VisionSubsystem(
+                (Limelight3A) null,
+                createTestServo(),
+                redState);
+
+        assertFalse(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_SCORING_TAG_IDS[FIRST_INDEX]));
+        assertFalse(redState.visionMeasurementFresh);
+
+        assertFalse(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.BLUE_AUDIENCE_TAG_IDS[FIRST_INDEX]));
+        assertFalse(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.BLUE_SCORING_TAG_IDS[FIRST_INDEX]));
+
+        assertTrue(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX]));
+        assertTrue(redState.visionMeasurementFresh);
+
+        redState.activeHiveCell = FieldConfig.HiveCell.SCORING;
+        assertFalse(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX]));
+        assertTrue(vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_SCORING_TAG_IDS[FIRST_INDEX]));
+    }
+
+    @Test
+    public void mixedFiducialsReconstructFromValidUpTagAndRejectOwnDownCellTags() throws JSONException {
+        RobotState redState = new RobotState();
+        redState.resetForMatch(FieldConfig.Alliance.RED, FieldConfig.POSE_NUMBER_GARDEN, false);
+        redState.pose.set(TEST_RECON_ROBOT_X_M, TEST_RECON_ROBOT_Y_M, TEST_HEADING_ZERO);
+
+        int upTagId = FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX];
+        Vec2d tagFieldPos = new Vec2d();
+        assertTrue(FieldConfig.getHiveTagFieldPositionInto(upTagId, tagFieldPos));
+
+        double robotToTagFwd = tagFieldPos.x - TEST_RECON_ROBOT_X_M;
+        double robotToTagLeft = tagFieldPos.y - TEST_RECON_ROBOT_Y_M;
+        double camToTagFwd = robotToTagFwd - SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
+        double camToTagLeft = robotToTagLeft - SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M;
+        double camToTagVertZ = FieldConfig.HIVE_TAG_UP_Z_M - SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M;
+        double pitchRad = Math.toRadians(SensorConfig.LIMELIGHT_APRILTAG_UP_PITCH_DEG);
+        double cx = -camToTagLeft;
+        double cy = camToTagFwd * Math.sin(pitchRad) - camToTagVertZ * Math.cos(pitchRad);
+        double cz = camToTagFwd * Math.cos(pitchRad) + camToTagVertZ * Math.sin(pitchRad);
+
+        Pose3D upCamPose = new Pose3D(
+                new Position(DistanceUnit.METER, cx, cy, cz, ZERO_LONG),
+                new YawPitchRollAngles(AngleUnit.RADIANS, TEST_ZERO_VAL, TEST_ZERO_VAL, TEST_ZERO_VAL, ZERO_LONG));
+
+        LLResultTypes.FiducialResult ownUpFid = createTestFiducial(upTagId, TEST_VALID_TAG_AREA, upCamPose);
+        LLResultTypes.FiducialResult opposingFid = createTestFiducial(
+                FieldConfig.BLUE_SCORING_TAG_IDS[FIRST_INDEX],
+                TEST_VALID_TAG_AREA,
+                upCamPose);
+        LLResultTypes.FiducialResult ownDownFid = createTestFiducial(
+                FieldConfig.RED_SCORING_TAG_IDS[FIRST_INDEX],
+                TEST_VALID_TAG_AREA,
+                upCamPose);
+
+        Pose3D corruptedBotpose = new Pose3D(
+                new Position(DistanceUnit.METER, TEST_BLUE_RAW_X, TEST_BLUE_RAW_Y, TEST_ZERO_VAL, ZERO_LONG),
+                new YawPitchRollAngles(AngleUnit.RADIANS, TEST_ZERO_VAL, TEST_ZERO_VAL, TEST_ZERO_VAL, ZERO_LONG));
+
+        LLResult[] currentResult = new LLResult[EXPECTED_ONE_INT];
+        currentResult[FIRST_INDEX] = new LLResult(new JSONObject()) {
+            @Override
+            public boolean isValid() {
+                return true;
+            }
+
+            @Override
+            public int getPipelineIndex() {
+                return SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
+            }
+
+            @Override
+            public long getControlHubTimeStampNanos() {
+                return TEST_RESULT_TIMESTAMP_NS;
+            }
+
+            @Override
+            public long getStaleness() {
+                return TEST_VALID_STALENESS_MS;
+            }
+
+            @Override
+            public double getCaptureLatency() {
+                return TEST_VALID_LATENCY_MS;
+            }
+
+            @Override
+            public int getBotposeTagCount() {
+                return EXPECTED_TWO_INT;
+            }
+
+            @Override
+            public double getBotposeAvgArea() {
+                return TEST_VALID_TAG_AREA;
+            }
+
+            @Override
+            public double getBotposeAvgDist() {
+                return TEST_TAG_DIST_M;
+            }
+
+            @Override
+            public List<LLResultTypes.FiducialResult> getFiducialResults() {
+                return Arrays.asList(ownUpFid, opposingFid);
+            }
+
+            @Override
+            public Pose3D getBotpose_MT2() {
+                return corruptedBotpose;
+            }
+        };
+
+        Limelight3A fakeLimelight = new Limelight3A(
+                EthernetOverUsbSerialNumber.fromIpAddress("127.0.0.1", "lo"),
+                "fake",
+                InetAddress.getLoopbackAddress()) {
+            @Override
+            public synchronized void setPollRateHz(int rateHz) {
+            }
+
+            @Override
+            public synchronized void start() {
+            }
+
+            @Override
+            public synchronized void stop() {
+            }
+
+            @Override
+            public boolean isConnected() {
+                return true;
+            }
+
+            @Override
+            public LLResult getLatestResult() {
+                return currentResult[FIRST_INDEX];
+            }
+        };
+
+        VisionSubsystem vision = new VisionSubsystem(
+                fakeLimelight,
+                createTestServo(),
+                redState);
+        try {
+            vision.readSensors(TEST_DT_TEN_MS);
+            assertTrue(redState.visionMeasurementFresh);
+            assertTrue(redState.visionMeasurement.valid);
+            assertEquals(EXPECTED_ONE_INT, redState.visionMeasurement.tagCount);
+            assertEquals(TEST_RECON_ROBOT_X_M, redState.visionMeasurement.measuredFieldPose.x, LOOSE_RECON_EPS);
+            assertEquals(TEST_RECON_ROBOT_Y_M, redState.visionMeasurement.measuredFieldPose.y, LOOSE_RECON_EPS);
+            assertFalse(vision.isHiveCellConfirmedUp(FieldConfig.HiveCell.AUDIENCE));
+
+            currentResult[FIRST_INDEX] = new LLResult(new JSONObject()) {
+                @Override
+                public boolean isValid() {
+                    return true;
+                }
+
+                @Override
+                public int getPipelineIndex() {
+                    return SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
+                }
+
+                @Override
+                public long getControlHubTimeStampNanos() {
+                    return SECOND_RESULT_TIMESTAMP_NS;
+                }
+
+                @Override
+                public long getStaleness() {
+                    return TEST_VALID_STALENESS_MS;
+                }
+
+                @Override
+                public double getCaptureLatency() {
+                    return TEST_VALID_LATENCY_MS;
+                }
+
+                @Override
+                public int getBotposeTagCount() {
+                    return EXPECTED_TWO_INT;
+                }
+
+                @Override
+                public double getBotposeAvgArea() {
+                    return TEST_VALID_TAG_AREA;
+                }
+
+                @Override
+                public double getBotposeAvgDist() {
+                    return TEST_TAG_DIST_M;
+                }
+
+                @Override
+                public List<LLResultTypes.FiducialResult> getFiducialResults() {
+                    return Arrays.asList(ownUpFid, opposingFid);
+                }
+
+                @Override
+                public Pose3D getBotpose_MT2() {
+                    return corruptedBotpose;
+                }
+            };
+            vision.readSensors(TEST_DT_TEN_MS);
+            assertTrue(vision.isHiveCellConfirmedUp(FieldConfig.HiveCell.AUDIENCE));
+
+            currentResult[FIRST_INDEX] = new LLResult(new JSONObject()) {
+                @Override
+                public boolean isValid() {
+                    return true;
+                }
+
+                @Override
+                public int getPipelineIndex() {
+                    return SensorConfig.LIMELIGHT_PIPELINE_APRILTAG;
+                }
+
+                @Override
+                public long getControlHubTimeStampNanos() {
+                    return THIRD_RESULT_TIMESTAMP_NS;
+                }
+
+                @Override
+                public long getStaleness() {
+                    return TEST_VALID_STALENESS_MS;
+                }
+
+                @Override
+                public double getCaptureLatency() {
+                    return TEST_VALID_LATENCY_MS;
+                }
+
+                @Override
+                public int getBotposeTagCount() {
+                    return EXPECTED_ONE_INT;
+                }
+
+                @Override
+                public List<LLResultTypes.FiducialResult> getFiducialResults() {
+                    return Collections.singletonList(ownDownFid);
+                }
+
+                @Override
+                public Pose3D getBotpose_MT2() {
+                    return corruptedBotpose;
+                }
+            };
+
+            vision.readSensors(TEST_DT_TEN_MS);
+            assertFalse(redState.visionMeasurementFresh);
+            assertFalse(redState.visionMeasurement.valid);
+        } finally {
+            vision.stop();
+        }
+    }
+
+    private static LLResultTypes.FiducialResult createTestFiducial(
+            int fiducialId,
+            double area,
+            Pose3D camPose) throws JSONException {
+        return new LLResultTypes.FiducialResult(new JSONObject()) {
+            @Override
+            public int getFiducialId() {
+                return fiducialId;
+            }
+
+            @Override
+            public double getTargetArea() {
+                return area;
+            }
+
+            @Override
+            public Pose3D getTargetPoseCameraSpace() {
+                return camPose;
+            }
+        };
+    }
+
+    private static final long ZERO_LONG = 0L;
+
+    private static CachedServo createTestServo() {
         return new CachedServo(
                 null,
-                calibration.limelightServoMinLimit,
-                calibration.limelightServoMaxLimit,
-                calibration.limelightServoReversed);
+                SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_REVERSED);
     }
 
     private static File resolveAssetFile(String fileName) {
