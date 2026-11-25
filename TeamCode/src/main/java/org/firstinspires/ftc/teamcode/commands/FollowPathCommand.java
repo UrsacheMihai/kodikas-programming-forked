@@ -11,7 +11,9 @@ import org.kodikas.ftclib.math.ChassisSpeeds;
 
 public final class FollowPathCommand implements Command {
 
+    private static final int ZERO_INT = 0;
     private static final int ONE_INT = 1;
+    private static final double ZERO_DOUBLE = 0.0;
 
     private final KodiPathChain pathChain;
     private final DrivetrainSubsystem drivetrain;
@@ -21,6 +23,13 @@ public final class FollowPathCommand implements Command {
     private final KodiPursuitFollower follower;
     private final ChassisSpeeds scratchSpeeds;
     private final int reqMask;
+
+    private int lastTrackedSegmentIndex = ZERO_INT;
+    private double segmentElapsedSec = ZERO_DOUBLE;
+    private double stallWindowSec = ZERO_DOUBLE;
+    private double anchorPoseX = ZERO_DOUBLE;
+    private double anchorPoseY = ZERO_DOUBLE;
+    private boolean watchdogAborted = false;
 
     public FollowPathCommand(
             KodiPathChain pathChain,
@@ -56,6 +65,12 @@ public final class FollowPathCommand implements Command {
     public void init() {
         follower.start(pathChain);
         robotState.turretAssistEnabled = allowTurretAssist;
+        lastTrackedSegmentIndex = follower.getCurrentSegmentIndex();
+        segmentElapsedSec = ZERO_DOUBLE;
+        stallWindowSec = ZERO_DOUBLE;
+        anchorPoseX = robotState.pose.x;
+        anchorPoseY = robotState.pose.y;
+        watchdogAborted = false;
     }
 
     @Override
@@ -66,12 +81,42 @@ public final class FollowPathCommand implements Command {
                 dtSeconds,
                 scheduler,
                 scratchSpeeds);
+        if (!follower.isFinished()) {
+            double safeDt = (Double.isFinite(dtSeconds) && dtSeconds > ZERO_DOUBLE)
+                    ? dtSeconds
+                    : ZERO_DOUBLE;
+            int segIdx = follower.getCurrentSegmentIndex();
+            if (segIdx != lastTrackedSegmentIndex) {
+                lastTrackedSegmentIndex = segIdx;
+                segmentElapsedSec = ZERO_DOUBLE;
+                stallWindowSec = ZERO_DOUBLE;
+                anchorPoseX = robotState.pose.x;
+                anchorPoseY = robotState.pose.y;
+            } else {
+                segmentElapsedSec += safeDt;
+                double progressM = Math.hypot(
+                        robotState.pose.x - anchorPoseX,
+                        robotState.pose.y - anchorPoseY);
+                if (progressM >= PursuitConfig.PATH_STALL_MIN_PROGRESS_M) {
+                    stallWindowSec = ZERO_DOUBLE;
+                    anchorPoseX = robotState.pose.x;
+                    anchorPoseY = robotState.pose.y;
+                } else {
+                    stallWindowSec += safeDt;
+                }
+                if (stallWindowSec >= PursuitConfig.PATH_STALL_TIMEOUT_SEC) {
+                    watchdogAborted = true;
+                    follower.cancel();
+                    scratchSpeeds.clear();
+                }
+            }
+        }
         drivetrain.setDriveCommand(scratchSpeeds.vx, scratchSpeeds.vy, scratchSpeeds.omega, false);
     }
 
     @Override
     public boolean isFinished() {
-        return follower.isFinished();
+        return watchdogAborted || follower.isFinished();
     }
 
     @Override
@@ -81,6 +126,10 @@ public final class FollowPathCommand implements Command {
         }
         drivetrain.stop();
         robotState.turretAssistEnabled = true;
+    }
+
+    public boolean isWatchdogAborted() {
+        return watchdogAborted;
     }
 
     public KodiPursuitFollower getFollower() {
