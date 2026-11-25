@@ -104,7 +104,8 @@ public final class FollowPathCommand implements Command {
                 } else {
                     stallWindowSec += safeDt;
                 }
-                if (stallWindowSec >= PursuitConfig.PATH_STALL_TIMEOUT_SEC) {
+                if (stallWindowSec >= PursuitConfig.PATH_STALL_TIMEOUT_SEC
+                        || segmentElapsedSec >= PursuitConfig.PATH_MAX_SEGMENT_DURATION_SEC) {
                     watchdogAborted = true;
                     follower.cancel();
                     scratchSpeeds.clear();
