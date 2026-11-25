@@ -163,7 +163,10 @@ public final class VisionForageAndScoreCommand implements Command {
                 || (forageElapsedSec >= MAX_FORAGE_DURATION_SEC);
         boolean full = (intakeTransfer.getState() == IntakeState.FULL)
                 || (robotState.pollenCount >= FieldConfig.MAX_POLLEN_COUNT);
-
+        if (!timeCutoff && !full && cameraBlanked) {
+            drivetrain.stop();
+            return;
+        }
         boolean legalPollenVisible = isPollenTargetLegal();
         if (legalPollenVisible) {
             noPollenElapsedSec = ZERO_DOUBLE;
