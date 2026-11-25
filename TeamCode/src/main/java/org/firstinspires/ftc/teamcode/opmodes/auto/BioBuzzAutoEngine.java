@@ -44,8 +44,6 @@ public abstract class BioBuzzAutoEngine extends KodiOpMode {
     private static final String TELEMETRY_BATT = "Batt";
     private static final String TELEMETRY_MISSING_HW = "MissingHw";
     private static final String TELEMETRY_LOOP_HZ = "LoopHz";
-    private static final String FORMAT_ONE_DECIMAL = "%.1f";
-    private static final String FORMAT_TWO_DECIMALS = "%.2f";
 
     private final FieldConfig.Alliance alliance;
     private final AutoRoutine routine;
@@ -339,21 +337,21 @@ public abstract class BioBuzzAutoEngine extends KodiOpMode {
         }
         robotState.loopHz = getSmoothedLoopHz();
         if (telemetryCompact.beginTick(dtSeconds)) {
-            telemetryCompact.addData(TELEMETRY_POSE, robotState.pose);
+            telemetryCompact.addPose2d(TELEMETRY_POSE, robotState.pose);
             telemetryCompact.addData(TELEMETRY_INTAKE, robotState.intakeState);
             telemetryCompact.addData(TELEMETRY_HIVE, robotState.activeHiveCell);
-            telemetryCompact.addNumber(
+            telemetryCompact.addDouble(
                     TELEMETRY_TURRET,
-                    FORMAT_ONE_DECIMAL,
-                    Math.toDegrees(robotState.estimatedTurretYawRad));
-            telemetryCompact.addNumber(
+                    Math.toDegrees(robotState.estimatedTurretYawRad),
+                    ONE_DECIMAL);
+            telemetryCompact.addDouble(
                     TELEMETRY_BATT,
-                    FORMAT_TWO_DECIMALS,
-                    robotState.batteryVoltage);
-            telemetryCompact.addNumber(
+                    robotState.batteryVoltage,
+                    TWO_DECIMALS);
+            telemetryCompact.addDouble(
                     TELEMETRY_LOOP_HZ,
-                    FORMAT_ONE_DECIMAL,
-                    robotState.loopHz);
+                    robotState.loopHz,
+                    ONE_DECIMAL);
             telemetryCompact.commitTick();
         }
     }
