@@ -177,7 +177,7 @@ public final class VisionForageAndScoreCommand implements Command {
                 && robotState.pollenCount == ZERO_INT
                 && noPollenElapsedSec >= HALF_SCAN_SWITCH_SEC
                 && remainingSec > (PARK_RESERVE_REMAINING_SEC + MIN_TRANSIT_BUFFER_SEC);
-        if (false && shouldSwitchSidesForScan && !timeCutoff && !full) {
+        if (shouldSwitchSidesForScan && !timeCutoff && !full) {
             sideSwitchUsed = true;
             boolean currentlyScoringSide = robotState.pose.y >= FieldConfig.HIVE_CENTER_Y_M;
             double nextSideY = currentlyScoringSide
