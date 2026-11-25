@@ -2,9 +2,12 @@ package org.firstinspires.ftc.teamcode.opmodes.teleop;
 
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.Gamepad;
+import java.io.File;
 import org.firstinspires.ftc.teamcode.commands.ShootVolleyCommand;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
+import org.firstinspires.ftc.teamcode.config.ControlsConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
+import org.firstinspires.ftc.teamcode.config.MatchSession;
 import org.firstinspires.ftc.teamcode.subsystems.BioBuzzRobot;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeState;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeTransferSubsystem;
@@ -14,36 +17,43 @@ import org.kodikas.ftclib.command.Commands;
 import org.kodikas.ftclib.command.KodiScheduler;
 import org.kodikas.ftclib.command.Trigger;
 import org.kodikas.ftclib.hardware.KodiOpMode;
-import org.kodikas.ftclib.math.MathUtil;
 
 @TeleOp(name = "BioBuzz TeleOp", group = "BIOBUZZ")
 public final class BioBuzzTeleOp extends KodiOpMode {
 
+    private static final int ZERO_INT = 0;
     private static final int ONE_INT = 1;
+    private static final int ONE_DECIMAL = 1;
+    private static final int TWO_DECIMALS = 2;
     private static final double ZERO_DOUBLE = 0.0;
+    private static final String TELEMETRY_ALLIANCE = "Alliance";
+    private static final String TELEMETRY_MISSING_HW = "MissingHw";
     private static final String TELEMETRY_POSE = "Pose";
     private static final String TELEMETRY_INTAKE = "Intake";
     private static final String TELEMETRY_HIVE = "Hive";
     private static final String TELEMETRY_TURRET = "Turret";
     private static final String TELEMETRY_BATT = "Batt";
     private static final String TELEMETRY_LOOP_HZ = "LoopHz";
-    private static final String FORMAT_ONE_DECIMAL = "%.1f";
-    private static final String FORMAT_TWO_DECIMALS = "%.2f";
 
     private BioBuzzRobot injectedRobot;
+    private File sessionFileOverride;
     private BioBuzzRobot robot;
     private RobotState robotState;
     private IntakeTransferSubsystem intakeTransfer;
 
     private Command toggleIntakeCommand;
     private Command reverseIntakeCommand;
-    private Command deployPlowCommand;
+    private Command togglePlowCommand;
     private Command retractPlowCommand;
     private Command shootVolleyCommand;
+    private Command toggleHiveCellCommand;
 
     private Trigger crossTrigger;
     private Trigger circleTrigger;
     private Trigger shootTrigger;
+    private Trigger hiveToggleTrigger;
+    private boolean prevInitDpadLeft = false;
+    private boolean prevInitDpadRight = false;
 
     @Override
     protected void onInit() {
@@ -62,7 +72,6 @@ public final class BioBuzzTeleOp extends KodiOpMode {
             robot = new BioBuzzRobot(
                     null,
                     null,
-                    null,
                     FieldConfig.Alliance.RED,
                     FieldConfig.POSE_NUMBER_GARDEN,
                     false,
@@ -73,23 +82,105 @@ public final class BioBuzzTeleOp extends KodiOpMode {
         intakeTransfer = robot.getIntakeTransfer();
 
         robotState.driveCentricity = ChassisConfig.ACTIVE_DRIVE_CENTRICITY;
-        robotState.turretAssistEnabled = true;
+        robotState.turretAssistEnabled = !ControlsConfig.TURRET_ASSIST_ONLY_WHEN_SHOOTING;
 
         int intakeMask = ONE_INT << IntakeTransferSubsystem.SUBSYSTEM_ID;
         toggleIntakeCommand = Commands.runOnce(intakeTransfer::toggleIntake, intakeMask);
         reverseIntakeCommand = new ReverseIntakeCommand(intakeTransfer);
-        deployPlowCommand = Commands.runOnce(() -> intakeTransfer.setPlowDeployed(true));
+        togglePlowCommand = Commands.runOnce(intakeTransfer::togglePlow);
         retractPlowCommand = Commands.runOnce(() -> intakeTransfer.setPlowDeployed(false));
         shootVolleyCommand = new ShootVolleyCommand(intakeTransfer, robotState);
+        toggleHiveCellCommand = Commands.runOnce(() -> {
+            robotState.pendingHiveFlipCount = ZERO_INT;
+            robotState.hiveFlipSettleTimerSec = ZERO_DOUBLE;
+            robotState.activeHiveCell = FieldConfig.getOppositeHiveCell(robotState.activeHiveCell);
+            robotState.refreshActiveHiveTarget();
+        });
 
         crossTrigger = scheduler.registerTrigger(new Trigger())
-                .onTap(toggleIntakeCommand, ChassisConfig.TAP_HOLD_THRESHOLD_SEC)
-                .whileHeldAfter(reverseIntakeCommand, ChassisConfig.TAP_HOLD_THRESHOLD_SEC);
+                .onTap(toggleIntakeCommand, ControlsConfig.TAP_HOLD_THRESHOLD_SEC)
+                .whileHeldAfter(reverseIntakeCommand, ControlsConfig.TAP_HOLD_THRESHOLD_SEC);
         circleTrigger = scheduler.registerTrigger(new Trigger())
-                .onTap(deployPlowCommand, ChassisConfig.TAP_HOLD_THRESHOLD_SEC)
-                .whileHeldAfter(retractPlowCommand, ChassisConfig.TAP_HOLD_THRESHOLD_SEC);
+                .onTap(togglePlowCommand, ControlsConfig.TAP_HOLD_THRESHOLD_SEC)
+                .whileHeldAfter(retractPlowCommand, ControlsConfig.TAP_HOLD_THRESHOLD_SEC);
         shootTrigger = scheduler.registerTrigger(new Trigger())
                 .whileTrue(shootVolleyCommand);
+        hiveToggleTrigger = scheduler.registerTrigger(new Trigger())
+                .onTrue(toggleHiveCellCommand);
+
+        prevInitDpadLeft = false;
+        prevInitDpadRight = false;
+    }
+
+    @Override
+    protected void onInitLoop() {
+        if (robot == null) {
+            return;
+        }
+        robot.getHubManager().clearBulkCaches();
+        robot.getPowerBudgeter().update(robot.getHubManager());
+        robotState.batteryVoltage = robot.getPowerBudgeter().getCurrentBatteryVoltage();
+
+        boolean dpadLeftNow = ControlsConfig.isAllianceRedSelected(gamepad1);
+        boolean dpadRightNow = ControlsConfig.isAllianceBlueSelected(gamepad1);
+        boolean dpadLeftRising = dpadLeftNow && !prevInitDpadLeft;
+        boolean dpadRightRising = dpadRightNow && !prevInitDpadRight;
+        if (dpadLeftRising) {
+            applyManualInitAllianceSelection(FieldConfig.Alliance.RED);
+        } else if (dpadRightRising) {
+            applyManualInitAllianceSelection(FieldConfig.Alliance.BLUE);
+        }
+        prevInitDpadLeft = dpadLeftNow;
+        prevInitDpadRight = dpadRightNow;
+
+        if (telemetryCompact != null && telemetryCompact.beginTick()) {
+            telemetryCompact.addData(TELEMETRY_ALLIANCE, robotState.alliance);
+            telemetryCompact.addData(TELEMETRY_HIVE, robotState.activeHiveCell);
+            telemetryCompact.addDouble(
+                    TELEMETRY_BATT,
+                    robotState.batteryVoltage,
+                    TWO_DECIMALS);
+            telemetryCompact.addData(TELEMETRY_MISSING_HW, robotState.missingHardwareSummary);
+            telemetryCompact.commitTick();
+        }
+    }
+
+    private void applyManualInitAllianceSelection(FieldConfig.Alliance targetAlliance) {
+        double savedHMin = robotState.calibratedHMin;
+        double savedHMax = robotState.calibratedHMax;
+        double savedSMin = robotState.calibratedSMin;
+        double savedVMin = robotState.calibratedVMin;
+        robotState.resetForMatch(targetAlliance, robotState.poseNumber, false);
+        robotState.calibratedHMin = savedHMin;
+        robotState.calibratedHMax = savedHMax;
+        robotState.calibratedSMin = savedSMin;
+        robotState.calibratedVMin = savedVMin;
+        MatchSession.SessionData updated =
+                MatchSession.createForAllianceAndPose(targetAlliance, robotState.poseNumber);
+        MatchSession.SessionData session = robot.getSessionData();
+        session.alliance = updated.alliance;
+        session.beginningPose.poseNumber = updated.beginningPose.poseNumber;
+        session.beginningPose.x = updated.beginningPose.x;
+        session.beginningPose.y = updated.beginningPose.y;
+        session.beginningPose.headingRad = updated.beginningPose.headingRad;
+        session.endPose.hasEndPose = false;
+        session.endPose.x = updated.endPose.x;
+        session.endPose.y = updated.endPose.y;
+        session.endPose.headingRad = updated.endPose.headingRad;
+        session.sanitize();
+        robot.getLocalization().resetPose(robotState.pose);
+        if (sessionFileOverride != null) {
+            MatchSession.saveToFile(sessionFileOverride, session);
+        } else if (hardwareMap != null) {
+            MatchSession.saveDefault(session);
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        if (robot != null) {
+            robot.completeServoSoftStart();
+        }
     }
 
     @Override
@@ -101,50 +192,46 @@ public final class BioBuzzTeleOp extends KodiOpMode {
         boolean crossActive = false;
         boolean circleActive = false;
         boolean shootActive = false;
+        boolean hiveToggleActive = false;
 
         if (gamepad1 != null) {
-            vx = MathUtil.cubicCurve(
-                    -gamepad1.right_stick_y,
-                    ChassisConfig.JOYSTICK_DEADBAND,
-                    ChassisConfig.TRANSLATION_CUBIC_WEIGHT);
-            vy = MathUtil.cubicCurve(
-                    -gamepad1.right_stick_x,
-                    ChassisConfig.JOYSTICK_DEADBAND,
-                    ChassisConfig.TRANSLATION_CUBIC_WEIGHT);
-            omega = MathUtil.cubicCurve(
-                    -gamepad1.left_stick_x,
-                    ChassisConfig.JOYSTICK_DEADBAND,
-                    ChassisConfig.TURN_CUBIC_WEIGHT);
-            slowActive = gamepad1.right_bumper;
-            crossActive = gamepad1.cross;
-            circleActive = gamepad1.circle;
-            shootActive = gamepad1.right_trigger >= ChassisConfig.SHOOT_TRIGGER_THRESHOLD;
+            vx = ControlsConfig.readForward(gamepad1);
+            vy = ControlsConfig.readStrafe(gamepad1);
+            omega = ControlsConfig.readTurn(gamepad1);
+            slowActive = ControlsConfig.isSlowModePressed(gamepad1);
+            crossActive = ControlsConfig.isIntakePressed(gamepad1);
+            circleActive = ControlsConfig.isPlowPressed(gamepad1);
+            shootActive = ControlsConfig.isShootPressed(gamepad1);
+            hiveToggleActive = ControlsConfig.isHiveTogglePressed(gamepad1);
         }
 
         robot.getDrivetrain().setDriveCommand(vx, vy, omega, true);
         robotState.slowModeActive = slowActive;
+        robotState.turretAssistEnabled =
+                !ControlsConfig.TURRET_ASSIST_ONLY_WHEN_SHOOTING || shootActive;
         robotState.loopHz = getSmoothedLoopHz();
 
         crossTrigger.setState(crossActive);
         circleTrigger.setState(circleActive);
         shootTrigger.setState(shootActive);
+        hiveToggleTrigger.setState(hiveToggleActive);
 
-        if (telemetryCompact.beginTick()) {
-            telemetryCompact.addData(TELEMETRY_POSE, robotState.pose);
+        if (telemetryCompact.beginTick(dtSeconds)) {
+            telemetryCompact.addPose2d(TELEMETRY_POSE, robotState.pose);
             telemetryCompact.addData(TELEMETRY_INTAKE, robotState.intakeState);
             telemetryCompact.addData(TELEMETRY_HIVE, robotState.activeHiveCell);
-            telemetryCompact.addNumber(
+            telemetryCompact.addDouble(
                     TELEMETRY_TURRET,
-                    FORMAT_ONE_DECIMAL,
-                    Math.toDegrees(robotState.estimatedTurretYawRad));
-            telemetryCompact.addNumber(
+                    Math.toDegrees(robotState.estimatedTurretYawRad),
+                    ONE_DECIMAL);
+            telemetryCompact.addDouble(
                     TELEMETRY_BATT,
-                    FORMAT_TWO_DECIMALS,
-                    robotState.batteryVoltage);
-            telemetryCompact.addNumber(
+                    robotState.batteryVoltage,
+                    TWO_DECIMALS);
+            telemetryCompact.addDouble(
                     TELEMETRY_LOOP_HZ,
-                    FORMAT_ONE_DECIMAL,
-                    robotState.loopHz);
+                    robotState.loopHz,
+                    ONE_DECIMAL);
             telemetryCompact.commitTick();
         }
     }
@@ -162,6 +249,10 @@ public final class BioBuzzTeleOp extends KodiOpMode {
 
     public void setGamepadForTest(Gamepad testGamepad) {
         this.gamepad1 = testGamepad;
+    }
+
+    public void setSessionFileForTest(File sessionFile) {
+        this.sessionFileOverride = sessionFile;
     }
 
     public BioBuzzRobot getRobot() {
