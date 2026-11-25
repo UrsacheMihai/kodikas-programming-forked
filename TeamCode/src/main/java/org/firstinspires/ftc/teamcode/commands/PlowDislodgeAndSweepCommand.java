@@ -89,7 +89,7 @@ public final class PlowDislodgeAndSweepCommand implements Command {
                 intakeTransfer.setPlowDeployed(false);
                 robotState.turretForceStow = false;
                 if (vision != null) {
-                    vision.setMode(VisionSubsystem.VisionMode.POLLEN_FLOOR);
+                    vision.setMode(VisionSubsystem.VisionMode.APRILTAG_HORIZON);
                 }
                 intakeTransfer.requestState(IntakeState.INTAKE);
             });
@@ -119,7 +119,7 @@ public final class PlowDislodgeAndSweepCommand implements Command {
                 intakeTransfer.setPlowDeployed(false);
                 robotState.turretForceStow = false;
                 if (vision != null) {
-                    vision.setMode(VisionSubsystem.VisionMode.POLLEN_FLOOR);
+                    vision.setMode(VisionSubsystem.VisionMode.APRILTAG_HORIZON);
                 }
                 intakeTransfer.requestState(IntakeState.IDLE);
             });
