@@ -11,10 +11,13 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.teamcode.commands.ShootVolleyCommand;
+import org.firstinspires.ftc.teamcode.commands.VisionForageAndScoreCommand;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.IntakeConfig;
 import org.firstinspires.ftc.teamcode.config.MatchSession;
+import org.firstinspires.ftc.teamcode.config.SensorConfig;
 import org.firstinspires.ftc.teamcode.config.TurretConfig;
 import org.firstinspires.ftc.teamcode.opmodes.auto.BioBuzzAutoEngine;
 import org.firstinspires.ftc.teamcode.opmodes.auto.BluePartnerAuto;
@@ -26,6 +29,7 @@ import org.firstinspires.ftc.teamcode.subsystems.BioBuzzRobot;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeState;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeTransferSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.RobotState;
+import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -37,16 +41,30 @@ public final class TeleOpAndAutoOpModesTest {
     private static final int ZERO_INT = 0;
     private static final int ONE_INT = 1;
     private static final int TWO_INT = 2;
+    private static final int THREE_INT = 3;
     private static final int FOUR_INT = 4;
     private static final int EIGHT_INT = 8;
     private static final int TWELVE_INT = 12;
     private static final int TAP_HOLD_TICKS = 5;
-    private static final int SUSTAINED_HOLD_TICKS = 16;
+    private static final int SUSTAINED_HOLD_TICKS = 24;
+    private static final int FULL_EMPTY_REVERSE_HOLD_TICKS = 80;
+    private static final int INIT_LOOP_IDLE_TICKS = 5;
     private static final int POLL_ENTER_TICKS = 4;
     private static final int POLL_CLEAR_TICKS = 7;
     private static final int MAX_SHOOT_TICKS = 400;
     private static final int MAX_AUTO_TICKS = 4000;
+    private static final int MAX_FEED_TIMEOUT_TICKS = 150;
+    private static final int BLANKOUT_CHECK_TICKS = 10;
+    private static final int MAX_FORAGE_SCAN_TICKS = 220;
+    private static final int PARTNER_SIM_TIP_TICK = 450;
+    private static final double MIN_POST_BLANKOUT_SCAN_SEC = 0.50;
+    private static final double FORAGE_OPEN_POSE_X_M = 0.90;
+    private static final double FORAGE_OPEN_POSE_Y_M = 0.80;
     private static final int TELEMETRY_RAPID_TICK_COUNT = 20;
+    private static final double CUSTOM_HSV_H_MIN = 19.5;
+    private static final double CUSTOM_HSV_H_MAX = 31.5;
+    private static final double CUSTOM_HSV_S_MIN = 152.0;
+    private static final double CUSTOM_HSV_V_MIN = 88.0;
 
     private static final double ZERO_DOUBLE = 0.0;
     private static final double ONE_DOUBLE = 1.0;
@@ -71,6 +89,7 @@ public final class TeleOpAndAutoOpModesTest {
     private static final float YELLOW_B = 0.10f;
 
     private static final double VALID_LATENCY_MS = 20.0;
+    private static final long ZERO_LONG = 0L;
     private static final long VALID_STALENESS_MS = 10L;
     private static final double VALID_TAG_AREA = 1.5;
     private static final double VALID_TAG_DIST_M = 1.6;
@@ -78,7 +97,7 @@ public final class TeleOpAndAutoOpModesTest {
 
     private static final String EXPECTED_GROUP = "BIOBUZZ";
     private static final String EXPECTED_PRESELECT_TELEOP = "BioBuzz TeleOp";
-    private static final String SESSION_FILE_NAME = "kodi_match_pose.json";
+    private static final String SESSION_FILE_NAME = "match_state.json";
     private static final String METHOD_SET_INTERVAL = "setMsTransmissionInterval";
     private static final String METHOD_UPDATE = "update";
 
@@ -114,7 +133,6 @@ public final class TeleOpAndAutoOpModesTest {
         MockColorProbe probe = new MockColorProbe();
         BioBuzzRobot robot = new BioBuzzRobot(
                 null,
-                null,
                 probe,
                 FieldConfig.Alliance.RED,
                 FieldConfig.POSE_NUMBER_GARDEN,
@@ -144,15 +162,19 @@ public final class TeleOpAndAutoOpModesTest {
         teleOp.setRobotForTest(robot);
         teleOp.setGamepadForTest(gamepad);
         teleOp.initialize();
+        assertFalse(robot.getTurret().getTurretServo().isFlushedOnce());
+        assertFalse(robot.getTurret().getHoodServo().isFlushedOnce());
+        assertFalse(robot.getIntakeTransfer().getPlowServo().isFlushedOnce());
+        assertFalse(robot.getVision().getLimelightServo().isFlushedOnce());
         teleOp.startMatch();
 
         assertEquals(TelemetryCompact.DEFAULT_TRANSMISSION_INTERVAL_MS, configuredIntervalMs[ZERO_INT]);
 
         teleOp.tickLoop(DT_TWENTY_MS);
-        assertEquals(TurretConfig.FLYWHEEL_WARM_IDLE_POWER, state.commandedFlywheelPower, EPS);
+        assertEquals(ZERO_DOUBLE, state.commandedFlywheelPower, EPS);
 
-        gamepad.right_stick_y = STICK_FWD_INPUT;
-        gamepad.right_stick_x = STICK_LEFT_INPUT;
+        gamepad.left_stick_y = STICK_FWD_INPUT;
+        gamepad.left_stick_x = STICK_LEFT_INPUT;
         teleOp.tickLoop(DT_TWENTY_MS);
         double expectedVx = MathUtil.cubicCurve(
                 -STICK_FWD_INPUT,
@@ -167,7 +189,7 @@ public final class TeleOpAndAutoOpModesTest {
         assertEquals(expectedVx, state.desiredDriveInput.vx, EPS);
         assertEquals(expectedVy, state.desiredDriveInput.vy, EPS);
 
-        gamepad.left_stick_x = STICK_CCW_INPUT;
+        gamepad.right_stick_x = STICK_CCW_INPUT;
         teleOp.tickLoop(DT_TWENTY_MS);
         double expectedOmega = MathUtil.cubicCurve(
                 -STICK_CCW_INPUT,
@@ -176,27 +198,32 @@ public final class TeleOpAndAutoOpModesTest {
         assertTrue(state.desiredDriveInput.omega > ZERO_DOUBLE);
         assertEquals(expectedOmega, state.desiredDriveInput.omega, EPS);
 
-        gamepad.right_stick_y = ZERO_FLOAT;
-        gamepad.right_stick_x = STICK_LEFT_INPUT;
-        gamepad.left_stick_x = ZERO_FLOAT;
+        gamepad.left_stick_y = ZERO_FLOAT;
+        gamepad.left_stick_x = STICK_LEFT_INPUT;
+        gamepad.right_stick_x = ZERO_FLOAT;
         gamepad.right_bumper = false;
         teleOp.tickLoop(DT_TWENTY_MS);
         assertFalse(state.slowModeActive);
         double normalWheelFr = state.wheelPowerFR;
+        double rawNormalFr = expectedVy * ChassisConfig.LATERAL_MULTIPLIER;
+        assertEquals(ChassisConfig.applyStaticFeedforward(rawNormalFr), normalWheelFr, EPS);
         assertTrue(normalWheelFr > ZERO_DOUBLE);
 
         gamepad.right_bumper = true;
         teleOp.tickLoop(DT_TWENTY_MS);
         assertTrue(state.slowModeActive);
-        assertEquals(normalWheelFr * ChassisConfig.SLOW_MODE_SCALE, state.wheelPowerFR, EPS);
+        assertEquals(
+                ChassisConfig.applyStaticFeedforward(rawNormalFr * ChassisConfig.SLOW_MODE_SCALE),
+                state.wheelPowerFR,
+                EPS);
 
-        gamepad.right_stick_x = ZERO_FLOAT;
+        gamepad.left_stick_x = ZERO_FLOAT;
         gamepad.right_bumper = false;
         teleOp.tickLoop(DT_TWENTY_MS);
 
         tapCross(teleOp, gamepad);
         assertEquals(IntakeState.INTAKE, state.intakeState);
-        assertTrue(state.commandedFlywheelPower > TurretConfig.FLYWHEEL_WARM_IDLE_POWER);
+        assertEquals(TurretConfig.FLYWHEEL_WARM_IDLE_POWER, state.commandedFlywheelPower, EPS);
 
         tapCross(teleOp, gamepad);
         assertEquals(IntakeState.IDLE, state.intakeState);
@@ -209,19 +236,28 @@ public final class TeleOpAndAutoOpModesTest {
         assertEquals(FOUR_INT, state.pollenCount);
 
         tapCross(teleOp, gamepad);
-        assertEquals(IntakeState.INTAKE, state.intakeState);
-
-        tapCross(teleOp, gamepad);
-        assertEquals(IntakeState.IDLE, state.intakeState);
+        assertEquals(IntakeState.FULL, state.intakeState);
+        assertEquals(FOUR_INT, state.pollenCount);
 
         gamepad.cross = true;
         for (int i = ZERO_INT; i < SUSTAINED_HOLD_TICKS; i++) {
             teleOp.tickLoop(DT_TWENTY_MS);
         }
         assertEquals(IntakeState.REVERSING, state.intakeState);
+        assertEquals(THREE_INT, state.pollenCount);
         gamepad.cross = false;
         teleOp.tickLoop(DT_TWENTY_MS);
         assertEquals(IntakeState.IDLE, state.intakeState);
+
+        tapCross(teleOp, gamepad);
+        assertEquals(IntakeState.INTAKE, state.intakeState);
+
+        tapCross(teleOp, gamepad);
+        assertEquals(IntakeState.IDLE, state.intakeState);
+        assertTrue(state.colorSensorPollCount > ZERO_LONG);
+        long pollsAfterIntakeAndReverse = state.colorSensorPollCount;
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(pollsAfterIntakeAndReverse, state.colorSensorPollCount);
 
         tapCircle(teleOp, gamepad);
         assertTrue(state.plowDeployed);
@@ -229,6 +265,16 @@ public final class TeleOpAndAutoOpModesTest {
                 IntakeConfig.PLOW_DEPLOYED_POSITION,
                 robot.getIntakeTransfer().getPlowServo().getLastWrittenPosition(),
                 EPS);
+
+        tapCircle(teleOp, gamepad);
+        assertFalse(state.plowDeployed);
+        assertEquals(
+                IntakeConfig.PLOW_LIFTED_POSITION,
+                robot.getIntakeTransfer().getPlowServo().getLastWrittenPosition(),
+                EPS);
+
+        tapCircle(teleOp, gamepad);
+        assertTrue(state.plowDeployed);
 
         gamepad.circle = true;
         for (int i = ZERO_INT; i < SUSTAINED_HOLD_TICKS; i++) {
@@ -280,10 +326,30 @@ public final class TeleOpAndAutoOpModesTest {
         assertTrue(observedVolleyCleared);
         assertEquals(ZERO_INT, state.pollenCount);
         assertEquals(FOUR_INT, state.scoredPollenCount);
+        assertEquals(pollsAfterIntakeAndReverse, state.colorSensorPollCount);
 
         gamepad.right_trigger = ZERO_FLOAT;
         teleOp.tickLoop(DT_TWENTY_MS);
         assertFalse(state.shootRequested);
+
+        assertEquals(FieldConfig.HiveCell.SCORING, state.activeHiveCell);
+        assertEquals(FieldConfig.HIVE_SCORING_CELL_Y_M, state.activeHiveTarget.y, EPS);
+        gamepad.triangle = true;
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, state.activeHiveCell);
+        assertEquals(FieldConfig.RED_HIVE_TARGET_X_M, state.activeHiveTarget.x, EPS);
+        assertEquals(FieldConfig.HIVE_AUDIENCE_CELL_Y_M, state.activeHiveTarget.y, EPS);
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, state.activeHiveCell);
+        gamepad.triangle = false;
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, state.activeHiveCell);
+        gamepad.triangle = true;
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(FieldConfig.HiveCell.SCORING, state.activeHiveCell);
+        assertEquals(FieldConfig.HIVE_SCORING_CELL_Y_M, state.activeHiveTarget.y, EPS);
+        gamepad.triangle = false;
+        teleOp.tickLoop(DT_TWENTY_MS);
 
         int updatesBeforeBurst = telemetryUpdateCount[ZERO_INT];
         for (int i = ZERO_INT; i < TELEMETRY_RAPID_TICK_COUNT; i++) {
@@ -328,14 +394,12 @@ public final class TeleOpAndAutoOpModesTest {
         MockColorProbe probe = new MockColorProbe();
         BioBuzzRobot autoRobot = new BioBuzzRobot(
                 null,
-                null,
                 probe,
                 FieldConfig.Alliance.RED,
                 FieldConfig.POSE_NUMBER_SCORING,
                 true);
         RobotState autoState = autoRobot.getRobotState();
-        autoState.activeHiveCell = FieldConfig.HiveCell.AUDIENCE;
-        autoState.refreshActiveHiveTarget();
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, autoState.activeHiveCell);
 
         redPartner.telemetry = null;
         redPartner.setRobotForTest(autoRobot);
@@ -350,21 +414,30 @@ public final class TeleOpAndAutoOpModesTest {
                 VALID_STALENESS_MS,
                 VALID_TAG_AREA,
                 VALID_TAG_DIST_M,
-                RED_SCORING_TAG_ID));
+                FieldConfig.RED_AUDIENCE_TAG_IDS[ZERO_INT]));
         redPartner.tickInitLoop();
 
         assertTrue(autoState.initialHiveTagConfirmed);
-        assertEquals(FieldConfig.HiveCell.SCORING, autoState.activeHiveCell);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, autoState.activeHiveCell);
 
         redPartner.startMatch();
 
+        boolean observedWaitBeforePartnerTip = false;
+        boolean observedPartnerTipSync = false;
         boolean observedVolley1 = false;
-        boolean observedHiveTipSwitch = false;
         boolean observedPlowDeployed = false;
-        boolean observedVolley3 = false;
+        boolean observedVolley2AndTip2 = false;
         int intakeCycleTick = ZERO_INT;
 
         for (int tick = ZERO_INT; tick < MAX_AUTO_TICKS; tick++) {
+            if (tick < PARTNER_SIM_TIP_TICK) {
+                assertEquals(ZERO_INT, autoState.scoredPollenCount);
+                observedWaitBeforePartnerTip = true;
+            } else if (tick == PARTNER_SIM_TIP_TICK) {
+                autoState.confirmExternalHiveTipToCell(FieldConfig.HiveCell.SCORING);
+                observedPartnerTipSync = true;
+            }
+
             if (autoState.intakeState == IntakeState.INTAKE) {
                 int period = POLL_ENTER_TICKS + POLL_CLEAR_TICKS;
                 int phase = intakeCycleTick % period;
@@ -378,31 +451,35 @@ public final class TeleOpAndAutoOpModesTest {
             redPartner.tickLoop(DT_TEN_MS);
             integrateWheelKinematics(autoRobot, DT_TEN_MS);
 
-            if (autoState.scoredPollenCount == FOUR_INT) {
+            if (autoState.scoredPollenCount == FOUR_INT
+                    && autoState.hiveTipCount == ONE_INT
+                    && autoState.currentCellPollenCount == FOUR_INT
+                    && autoState.activeHiveCell == FieldConfig.HiveCell.SCORING) {
                 observedVolley1 = true;
-            }
-            if (autoState.scoredPollenCount == EIGHT_INT
-                    && autoState.hiveTipped
-                    && autoState.activeHiveCell == FieldConfig.HiveCell.AUDIENCE) {
-                observedHiveTipSwitch = true;
             }
             if (autoState.plowDeployed) {
                 observedPlowDeployed = true;
             }
-            if (autoState.scoredPollenCount == TWELVE_INT) {
-                observedVolley3 = true;
+            if (autoState.scoredPollenCount == EIGHT_INT
+                    && autoState.hiveTipCount == TWO_INT
+                    && autoState.currentCellPollenCount == ZERO_INT
+                    && autoState.activeHiveCell == FieldConfig.HiveCell.AUDIENCE) {
+                observedVolley2AndTip2 = true;
             }
             if (redPartner.isAutoFinished()) {
                 break;
             }
         }
 
+        assertTrue(observedWaitBeforePartnerTip);
+        assertTrue(observedPartnerTipSync);
         assertTrue(observedVolley1);
-        assertTrue(observedHiveTipSwitch);
         assertTrue(observedPlowDeployed);
-        assertTrue(observedVolley3);
+        assertTrue(observedVolley2AndTip2);
         assertTrue(redPartner.isAutoFinished());
-        assertEquals(TWELVE_INT, autoState.scoredPollenCount);
+        assertEquals(EIGHT_INT, autoState.scoredPollenCount);
+        assertEquals(TWO_INT, autoState.hiveTipCount);
+        assertEquals(ZERO_INT, autoState.currentCellPollenCount);
         assertTrue(autoState.hiveTipped);
         assertEquals(FieldConfig.HiveCell.AUDIENCE, autoState.activeHiveCell);
 
@@ -414,24 +491,318 @@ public final class TeleOpAndAutoOpModesTest {
         assertTrue(redPartner.isAutoPoseSaved());
 
         MatchSession.SessionData loadedSession = MatchSession.loadFromFile(sessionFile);
-        assertTrue(loadedSession.hasAutoEndPose);
+        assertTrue(loadedSession.hasAutoEndPose());
         assertEquals(FieldConfig.Alliance.RED, loadedSession.resolveAlliance());
-        assertEquals(FieldConfig.POSE_NUMBER_SCORING, loadedSession.poseNumber);
-        assertEquals(expectedEndX, loadedSession.x, EPS);
-        assertEquals(expectedEndY, loadedSession.y, EPS);
-        assertEquals(expectedEndHeading, loadedSession.headingRad, EPS);
+        assertEquals(FieldConfig.POSE_NUMBER_SCORING, loadedSession.getPoseNumber());
+        assertEquals(expectedEndX, loadedSession.endPose.x, EPS);
+        assertEquals(expectedEndY, loadedSession.endPose.y, EPS);
+        assertEquals(expectedEndHeading, loadedSession.endPose.headingRad, EPS);
 
         BioBuzzRobot teleOpRobot = new BioBuzzRobot(
-                null,
                 loadedSession,
                 new MockColorProbe(),
                 loadedSession.resolveAlliance(),
-                loadedSession.poseNumber,
+                loadedSession.getPoseNumber(),
                 false);
         RobotState teleOpState = teleOpRobot.getRobotState();
         assertEquals(expectedEndX, teleOpState.pose.x, EPS);
         assertEquals(expectedEndY, teleOpState.pose.y, EPS);
         assertEquals(expectedEndHeading, teleOpState.pose.heading, EPS);
+    }
+
+    @Test
+    public void verifyPureCodeDeterministicInitAndZeroTeleOpInitServoWrites() {
+        RedSoloAuto redSolo = new RedSoloAuto();
+        redSolo.telemetry = null;
+        redSolo.initialize();
+
+        BioBuzzRobot autoRobot = redSolo.getRobot();
+        assertTrue(autoRobot.getTurret().getTurretServo().isFlushedOnce());
+        assertTrue(autoRobot.getTurret().getHoodServo().isFlushedOnce());
+        assertTrue(autoRobot.getIntakeTransfer().getPlowServo().isFlushedOnce());
+        assertTrue(autoRobot.getVision().getLimelightServo().isFlushedOnce());
+        assertEquals(
+                TurretConfig.TURRET_CENTER_PWM,
+                autoRobot.getTurret().getTurretServo().getLastWrittenPosition(),
+                EPS);
+        assertEquals(
+                TurretConfig.DEFAULT_LUT_HOOD_PITCHES[ZERO_INT],
+                autoRobot.getTurret().getHoodServo().getTargetPosition(),
+                EPS);
+        assertEquals(
+                ONE_DOUBLE - TurretConfig.DEFAULT_LUT_HOOD_PITCHES[ZERO_INT],
+                autoRobot.getTurret().getHoodServo().getLastWrittenPosition(),
+                EPS);
+        assertEquals(
+                IntakeConfig.PLOW_LIFTED_POSITION,
+                autoRobot.getIntakeTransfer().getPlowServo().getLastWrittenPosition(),
+                EPS);
+        assertEquals(
+                SensorConfig.LIMELIGHT_APRILTAG_SERVO_NORM,
+                autoRobot.getVision().getLimelightServo().getLastWrittenPosition(),
+                EPS);
+
+        redSolo.tickInitLoop();
+        redSolo.startMatch();
+        assertFalse(autoRobot.getTurret().getTurretServo().isSoftStartActive());
+        assertFalse(autoRobot.getTurret().getHoodServo().isSoftStartActive());
+        assertFalse(autoRobot.getIntakeTransfer().getPlowServo().isSoftStartActive());
+        assertFalse(autoRobot.getVision().getLimelightServo().isSoftStartActive());
+        redSolo.stopMatch();
+
+        Gamepad teleOpGamepad1 = new Gamepad();
+        BioBuzzTeleOp teleOp = new BioBuzzTeleOp();
+        teleOp.telemetry = null;
+        teleOp.setGamepadForTest(teleOpGamepad1);
+        teleOp.initialize();
+
+        BioBuzzRobot teleOpRobot = teleOp.getRobot();
+        assertFalse(teleOpRobot.getTurret().getTurretServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getTurret().getHoodServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getIntakeTransfer().getPlowServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getVision().getLimelightServo().isFlushedOnce());
+
+        for (int i = ZERO_INT; i < INIT_LOOP_IDLE_TICKS; i++) {
+            teleOp.tickInitLoop();
+        }
+        assertFalse(teleOpRobot.getTurret().getTurretServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getTurret().getHoodServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getIntakeTransfer().getPlowServo().isFlushedOnce());
+        assertFalse(teleOpRobot.getVision().getLimelightServo().isFlushedOnce());
+
+        teleOp.startMatch();
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertTrue(teleOpRobot.getTurret().getTurretServo().isFlushedOnce());
+        assertTrue(teleOpRobot.getTurret().getHoodServo().isFlushedOnce());
+        assertTrue(teleOpRobot.getIntakeTransfer().getPlowServo().isFlushedOnce());
+        assertTrue(teleOpRobot.getVision().getLimelightServo().isFlushedOnce());
+
+        RobotState teleOpState = teleOpRobot.getRobotState();
+        teleOpRobot.getIntakeTransfer().setPollenCount(THREE_INT);
+        teleOpGamepad1.cross = true;
+        boolean observedCoupledReverse = false;
+        for (int i = ZERO_INT; i < FULL_EMPTY_REVERSE_HOLD_TICKS; i++) {
+            teleOp.tickLoop(DT_TWENTY_MS);
+            if (teleOpState.intakeState == IntakeState.REVERSING) {
+                assertEquals(
+                        -IntakeConfig.TRANSFER_REVERSE_POWER,
+                        teleOpRobot.getIntakeTransfer().getTransferMotor().getTargetPower(),
+                        EPS);
+                assertEquals(
+                        -IntakeConfig.OUTTAKE_REVERSE_POWER,
+                        teleOpRobot.getIntakeTransfer().getOuttakeMotor().getTargetPower(),
+                        EPS);
+                observedCoupledReverse = true;
+            }
+        }
+        assertTrue(observedCoupledReverse);
+        assertEquals(ZERO_INT, teleOpState.pollenCount);
+        teleOpGamepad1.cross = false;
+        teleOp.tickLoop(DT_TWENTY_MS);
+        assertEquals(IntakeState.IDLE, teleOpState.intakeState);
+        teleOp.stopMatch();
+    }
+
+    @Test
+    public void verifyInitLoopGamepad1AllianceSelectorWithoutAutoSession() throws IOException {
+        File sessionFile = tempFolder.newFile("manual_init_alliance.json");
+        Gamepad gp1 = new Gamepad();
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                false);
+        BioBuzzTeleOp teleOp = new BioBuzzTeleOp();
+        teleOp.telemetry = null;
+        teleOp.setRobotForTest(robot);
+        teleOp.setGamepadForTest(gp1);
+        teleOp.setSessionFileForTest(sessionFile);
+        teleOp.initialize();
+
+        RobotState rs = robot.getRobotState();
+        rs.calibratedHMin = CUSTOM_HSV_H_MIN;
+        rs.calibratedHMax = CUSTOM_HSV_H_MAX;
+        rs.calibratedSMin = CUSTOM_HSV_S_MIN;
+        rs.calibratedVMin = CUSTOM_HSV_V_MIN;
+
+        assertEquals(FieldConfig.Alliance.RED, rs.alliance);
+        gp1.dpad_right = true;
+        teleOp.tickInitLoop();
+        gp1.dpad_right = false;
+        teleOp.tickInitLoop();
+        assertEquals(FieldConfig.Alliance.BLUE, rs.alliance);
+        assertEquals(FieldConfig.HiveCell.SCORING, rs.activeHiveCell);
+        assertEquals(CUSTOM_HSV_H_MIN, rs.calibratedHMin, EPS);
+        assertEquals(CUSTOM_HSV_H_MAX, rs.calibratedHMax, EPS);
+        assertEquals(CUSTOM_HSV_S_MIN, rs.calibratedSMin, EPS);
+        assertEquals(CUSTOM_HSV_V_MIN, rs.calibratedVMin, EPS);
+        MatchSession.SessionData savedBlue = MatchSession.loadFromFile(sessionFile);
+        assertEquals(FieldConfig.Alliance.BLUE, savedBlue.resolveAlliance());
+        assertFalse(savedBlue.hasAutoEndPose());
+        assertEquals(rs.pose.x, savedBlue.beginningPose.x, EPS);
+
+        gp1.dpad_left = true;
+        teleOp.tickInitLoop();
+        gp1.dpad_left = false;
+        teleOp.tickInitLoop();
+        assertEquals(FieldConfig.Alliance.RED, rs.alliance);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, rs.activeHiveCell);
+        assertEquals(CUSTOM_HSV_H_MIN, rs.calibratedHMin, EPS);
+        assertEquals(CUSTOM_HSV_H_MAX, rs.calibratedHMax, EPS);
+        assertEquals(CUSTOM_HSV_S_MIN, rs.calibratedSMin, EPS);
+        assertEquals(CUSTOM_HSV_V_MIN, rs.calibratedVMin, EPS);
+        MatchSession.SessionData savedRed = MatchSession.loadFromFile(sessionFile);
+        assertEquals(FieldConfig.Alliance.RED, savedRed.resolveAlliance());
+        assertFalse(savedRed.hasAutoEndPose());
+        assertEquals(rs.pose.x, savedRed.beginningPose.x, EPS);
+        teleOp.stopMatch();
+    }
+
+    @Test
+    public void verifyPartnerAutoTimeoutPreDislodgesScoringFlowerAndParksWithoutIllegalShot()
+            throws IOException {
+        File sessionFile = tempFolder.newFile("partner_timeout_pose.json");
+        BioBuzzRobot autoRobot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_SCORING,
+                true);
+        RobotState autoState = autoRobot.getRobotState();
+
+        RedPartnerAuto redPartner = new RedPartnerAuto();
+        redPartner.telemetry = null;
+        redPartner.setRobotForTest(autoRobot);
+        redPartner.setSessionFileForTest(sessionFile);
+        redPartner.initialize();
+        redPartner.startMatch();
+
+        boolean observedPreDislodgePlow = false;
+        boolean everEnteredIntake = false;
+        for (int tick = ZERO_INT; tick < MAX_AUTO_TICKS; tick++) {
+            redPartner.tickLoop(DT_TEN_MS);
+            integrateWheelKinematics(autoRobot, DT_TEN_MS);
+            if (autoState.plowDeployed) {
+                observedPreDislodgePlow = true;
+            }
+            if (autoState.intakeState == IntakeState.INTAKE) {
+                everEnteredIntake = true;
+            }
+            if (redPartner.isAutoFinished()) {
+                break;
+            }
+        }
+
+        assertTrue(observedPreDislodgePlow);
+        assertFalse(everEnteredIntake);
+        assertTrue(redPartner.isAutoFinished());
+        assertEquals(ZERO_INT, autoState.scoredPollenCount);
+        assertEquals(FOUR_INT, autoState.pollenCount);
+        assertEquals(FieldConfig.HiveCell.AUDIENCE, autoState.activeHiveCell);
+        redPartner.stopMatch();
+    }
+
+    @Test
+    public void verifyShootVolleyCommandBoundedFeedingTimeoutPreventsHang() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        robot.getLocalization().resetPose(TELEOP_AIM_X_M, TELEOP_AIM_Y_M, ZERO_DOUBLE);
+        robot.getIntakeTransfer().setPollenCount(FOUR_INT);
+
+        ShootVolleyCommand shootCommand = new ShootVolleyCommand(
+                robot.getIntakeTransfer(),
+                state,
+                TurretConfig.AUTO_SHOOT_TIMEOUT_SEC);
+        robot.getScheduler().schedule(shootCommand);
+
+        boolean enteredFeeding = false;
+        for (int tick = ZERO_INT; tick < MAX_SHOOT_TICKS; tick++) {
+            robot.tick(DT_TWENTY_MS);
+            if (state.intakeState == IntakeState.FEEDINGTOTURRET) {
+                enteredFeeding = true;
+                break;
+            }
+        }
+        assertTrue(enteredFeeding);
+        assertFalse(shootCommand.isFinished());
+
+        state.turretForceStow = true;
+        double feedingWaitSec = ZERO_DOUBLE;
+        boolean finishedByTimeout = false;
+        for (int tick = ZERO_INT; tick < MAX_FEED_TIMEOUT_TICKS; tick++) {
+            robot.tick(DT_TWENTY_MS);
+            feedingWaitSec += DT_TWENTY_MS;
+            if (shootCommand.isFinished()) {
+                finishedByTimeout = true;
+                break;
+            }
+        }
+        assertTrue(finishedByTimeout);
+        assertTrue(feedingWaitSec <= TurretConfig.AUTO_FEED_TIMEOUT_SEC + DT_TWENTY_MS + EPS);
+        assertEquals(IntakeState.IDLE, robot.getIntakeTransfer().getState());
+        assertFalse(state.shootRequested);
+    }
+
+    @Test
+    public void verifyVisionForageAndScoreCommandPausesScanDuringPitchBlankout() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        VisionSubsystem vision = robot.getVision();
+        state.matchElapsedSec = ZERO_DOUBLE;
+        robot.getLocalization().resetPose(FORAGE_OPEN_POSE_X_M, FORAGE_OPEN_POSE_Y_M, ZERO_DOUBLE);
+
+        VisionForageAndScoreCommand forageCommand = new VisionForageAndScoreCommand(
+                robot.getDrivetrain(),
+                robot.getIntakeTransfer(),
+                vision,
+                state,
+                false);
+        robot.getScheduler().schedule(forageCommand);
+        assertTrue(vision.isBlankoutActive());
+
+        for (int tick = ZERO_INT; tick < BLANKOUT_CHECK_TICKS; tick++) {
+            robot.tick(DT_TEN_MS);
+            assertTrue(vision.isBlankoutActive());
+            assertEquals(ZERO_DOUBLE, state.desiredDriveInput.omega, EPS);
+            assertEquals(ZERO_DOUBLE, state.wheelPowerFR, EPS);
+            assertFalse(forageCommand.isFinished());
+        }
+
+        boolean observedSearchOmegaAfterBlankout = false;
+        double postBlankoutElapsedSec = ZERO_DOUBLE;
+        for (int tick = ZERO_INT; tick < MAX_AUTO_TICKS; tick++) {
+            boolean wasBlanked = vision.isBlankoutActive();
+            robot.tick(DT_TEN_MS);
+            integrateWheelKinematics(robot, DT_TEN_MS);
+            if (!wasBlanked && !vision.isBlankoutActive()) {
+                postBlankoutElapsedSec += DT_TEN_MS;
+                if (Math.abs(state.desiredDriveInput.omega) > EPS) {
+                    observedSearchOmegaAfterBlankout = true;
+                }
+            }
+            if (forageCommand.isFinished()) {
+                break;
+            }
+        }
+        assertTrue(
+                "omega=" + observedSearchOmegaAfterBlankout
+                        + " finished=" + forageCommand.isFinished()
+                        + " pose=" + state.pose.x + "," + state.pose.y + "," + state.pose.heading
+                        + " intake=" + state.intakeState + " pollen=" + state.pollenCount,
+                observedSearchOmegaAfterBlankout);
+        assertTrue(forageCommand.isFinished());
+        assertTrue(postBlankoutElapsedSec >= MIN_POST_BLANKOUT_SCAN_SEC);
     }
 
     private static void verifyPresetMetadata(

@@ -2,12 +2,14 @@ package org.firstinspires.ftc.teamcode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import org.firstinspires.ftc.teamcode.commands.AutoTrajectories;
 import org.firstinspires.ftc.teamcode.commands.FollowPathCommand;
 import org.firstinspires.ftc.teamcode.commands.PlowDislodgeAndSweepCommand;
 import org.firstinspires.ftc.teamcode.commands.ShootVolleyCommand;
+import org.firstinspires.ftc.teamcode.commands.VisionForageAndScoreCommand;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.PursuitConfig;
@@ -16,8 +18,10 @@ import org.firstinspires.ftc.teamcode.subsystems.BioBuzzRobot;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeState;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeTransferSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.RobotState;
+import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
 import org.junit.Test;
+import org.kodikas.ftclib.command.Command;
 import org.kodikas.ftclib.kodipursuit.KodiPathChain;
 import org.kodikas.ftclib.kodipursuit.KodiPathSegment;
 import org.kodikas.ftclib.math.MathUtil;
@@ -40,6 +44,7 @@ public final class CommandsAndTrajectoriesTest {
     private static final int TRAJECTORY_SAMPLE_DIVISOR = TRAJECTORY_SAMPLE_COUNT - ONE_INT;
 
     private static final double ZERO_DOUBLE = 0.0;
+    private static final double HALF = 0.5;
     private static final double ONE_DOUBLE = 1.0;
     private static final double QUARTER = 0.25;
     private static final double EPS = 1.0e-5;
@@ -54,6 +59,25 @@ public final class CommandsAndTrajectoriesTest {
     private static final float YELLOW_R = 0.90f;
     private static final float YELLOW_G = 0.70f;
     private static final float YELLOW_B = 0.10f;
+    private static final int BLANKOUT_CLEAR_TICKS = 15;
+    private static final int SLIDE_TEST_TICKS = 30;
+    private static final int TRANSIT_SCORE_MAX_TICKS = 2000;
+    private static final double MIN_DRIVE_SPEED_M_PER_S = 0.10;
+    private static final double RED_MIDLINE_POSE_X_M = 1.65;
+    private static final double RED_MIDLINE_POSE_Y_M = 0.70;
+    private static final double LEGAL_NEAR_MIDLINE_BALL_DX_M = 0.02;
+    private static final double OPPONENT_HALF_BALL_DX_M = 0.45;
+    private static final double SLIDE_START_X_M = 0.95;
+    private static final double SLIDE_START_Y_M = 1.40;
+    private static final double SLIDE_BALL_DX_M = 0.25;
+    private static final double SLIDE_BALL_DY_M = -0.35;
+    private static final double RED_WRONG_SIDE_X_M = 1.05;
+    private static final double RED_WRONG_SIDE_Y_M = 2.75;
+    private static final double RED_WRONG_SIDE_HEADING_RAD = -0.50;
+    private static final double BLUE_WRONG_SIDE_X_M = 2.60;
+    private static final double BLUE_WRONG_SIDE_Y_M = 0.90;
+    private static final double BLUE_WRONG_SIDE_HEADING_RAD = 2.60;
+    private static final double CORRIDOR_TOL_M = 0.22;
 
     private static final class MockColorProbe implements IntakeTransferSubsystem.ColorProximityProbe {
 
@@ -82,7 +106,6 @@ public final class CommandsAndTrajectoriesTest {
     @Test
     public void verifyFollowPathCommandConvergesToSegmentEndAndStopsDrivetrain() {
         BioBuzzRobot robot = new BioBuzzRobot(
-                null,
                 null,
                 new MockColorProbe(),
                 FieldConfig.Alliance.RED,
@@ -129,7 +152,6 @@ public final class CommandsAndTrajectoriesTest {
     public void verifyPlowDislodgeAndSweepStowsTurretFirstThenDeploysPlowAndRacesFullEarlyExit() {
         MockColorProbe probe = new MockColorProbe();
         BioBuzzRobot robot = new BioBuzzRobot(
-                null,
                 null,
                 probe,
                 FieldConfig.Alliance.RED,
@@ -201,7 +223,7 @@ public final class CommandsAndTrajectoriesTest {
             }
             if (observedReverseReached
                     && !state.plowDeployed
-                    && robot.getVision().getMode() == VisionSubsystem.VisionMode.POLLEN_FLOOR
+                    && robot.getVision().getMode() == VisionSubsystem.VisionMode.APRILTAG_HORIZON
                     && state.intakeState == IntakeState.INTAKE) {
                 observedPollenFloorSweepArmed = true;
             }
@@ -235,7 +257,6 @@ public final class CommandsAndTrajectoriesTest {
     @Test
     public void verifyShootVolleyCommandBlindSpotTurnInSchmittLockAndOuttakeDisplacementClear() {
         BioBuzzRobot robot = new BioBuzzRobot(
-                null,
                 null,
                 new MockColorProbe(),
                 FieldConfig.Alliance.RED,
@@ -310,6 +331,296 @@ public final class CommandsAndTrajectoriesTest {
                 true);
     }
 
+    @Test
+    public void verifyFollowPathCommandStallWatchdogAndPlowPreDislodgeWithoutSweep() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        AutoTrajectories.SoloTrajectorySet solo = AutoTrajectories.buildSolo(FieldConfig.Alliance.RED);
+
+        FollowPathCommand stalledCommand = new FollowPathCommand(
+                solo.gardenSweep,
+                robot.getDrivetrain(),
+                state,
+                robot.getScheduler());
+        robot.getScheduler().schedule(stalledCommand);
+
+        for (int tick = ZERO_INT; tick < MAX_FOLLOW_TICKS; tick++) {
+            robot.tick(DT_TEN_MS);
+            if (stalledCommand.isFinished() && !robot.getScheduler().isScheduled(stalledCommand)) {
+                break;
+            }
+        }
+        assertTrue(stalledCommand.isFinished());
+        assertFalse(robot.getScheduler().isScheduled(stalledCommand));
+        assertEquals(ZERO_DOUBLE, state.desiredDriveInput.vx, EPS);
+
+        robot.getLocalization().resetPose(
+                AutoTrajectories.SCORING_FLOWER_X_M,
+                AutoTrajectories.SCORING_FLOWER_STAGE_Y_M,
+                FieldConfig.FLOWER_RED_SCORING_ENTRY_HEADING_RAD);
+        PlowDislodgeAndSweepCommand preDislodgeOnly = new PlowDislodgeAndSweepCommand(
+                solo.enterScoringFlower,
+                solo.reverseScoringFlower,
+                solo.sweepScoringFlower,
+                robot.getDrivetrain(),
+                robot.getIntakeTransfer(),
+                robot.getVision(),
+                state,
+                robot.getScheduler(),
+                false);
+        robot.getScheduler().schedule(preDislodgeOnly);
+
+        boolean sawPlowDown = false;
+        boolean everEnteredIntake = false;
+        for (int tick = ZERO_INT; tick < MAX_PLOW_SWEEP_TICKS; tick++) {
+            stepKinematicRobot(robot, DT_TEN_MS);
+            if (state.plowDeployed) {
+                sawPlowDown = true;
+            }
+            if (state.intakeState == IntakeState.INTAKE) {
+                everEnteredIntake = true;
+            }
+            if (preDislodgeOnly.isFinished() && !robot.getScheduler().isScheduled(preDislodgeOnly)) {
+                break;
+            }
+        }
+        assertTrue(sawPlowDown);
+        assertFalse(everEnteredIntake);
+        assertTrue(preDislodgeOnly.isFinished());
+        assertFalse(state.plowDeployed);
+        assertEquals(ZERO_INT, state.pollenCount);
+    }
+
+    @Test
+    public void verifySpatialTriggersExecuteAcrossCanonicalAndVisualizerPresetNames() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        int expectedIntakeMask = ONE_INT << IntakeTransferSubsystem.SUBSYSTEM_ID;
+
+        AutoTrajectories.SoloTrajectorySet soloWithRobot =
+                AutoTrajectories.buildSolo(FieldConfig.Alliance.RED, robot);
+        AutoTrajectories.PartnerTrajectorySet partnerWithRobot =
+                AutoTrajectories.buildPartner(FieldConfig.Alliance.RED, robot);
+        assertNotNull(soloWithRobot);
+        assertNotNull(partnerWithRobot);
+
+        Command nullRobotCmd = AutoTrajectories.createSpatialTrigger("SHOOT_VOLLEY", null);
+        Command nullNameCmd = AutoTrajectories.createSpatialTrigger(null, robot);
+        assertNotNull(nullRobotCmd);
+        assertNotNull(nullNameCmd);
+        nullRobotCmd.init();
+        nullNameCmd.init();
+        assertTrue(nullRobotCmd.isFinished());
+        assertTrue(nullNameCmd.isFinished());
+
+        Command startIntakeCanonical = AutoTrajectories.createSpatialTrigger("START_INTAKE", robot);
+        assertEquals(expectedIntakeMask, startIntakeCanonical.requirementsMask());
+        robot.getScheduler().schedule(startIntakeCanonical);
+        robot.tick(DT_TEN_MS);
+        assertEquals(IntakeState.INTAKE, robot.getIntakeTransfer().getState());
+
+        Command stopIntakeCanonical = AutoTrajectories.createSpatialTrigger("STOP_INTAKE", robot);
+        assertEquals(expectedIntakeMask, stopIntakeCanonical.requirementsMask());
+        robot.getScheduler().schedule(stopIntakeCanonical);
+        robot.tick(DT_TEN_MS);
+        assertEquals(IntakeState.IDLE, robot.getIntakeTransfer().getState());
+
+        Command startIntakePreset = AutoTrajectories.createSpatialTrigger("intakeOn", robot);
+        assertEquals(expectedIntakeMask, startIntakePreset.requirementsMask());
+        robot.getScheduler().schedule(startIntakePreset);
+        robot.tick(DT_TEN_MS);
+        assertEquals(IntakeState.INTAKE, robot.getIntakeTransfer().getState());
+
+        Command stopIntakePreset = AutoTrajectories.createSpatialTrigger("transferStop", robot);
+        assertEquals(expectedIntakeMask, stopIntakePreset.requirementsMask());
+        robot.getScheduler().schedule(stopIntakePreset);
+        robot.tick(DT_TEN_MS);
+        assertEquals(IntakeState.IDLE, robot.getIntakeTransfer().getState());
+
+        Command plowDownPreset = AutoTrajectories.createSpatialTrigger("plowDeploy", robot);
+        robot.getScheduler().schedule(plowDownPreset);
+        robot.tick(DT_TEN_MS);
+        assertTrue(robot.getRobotState().plowDeployed);
+
+        Command plowUpPreset = AutoTrajectories.createSpatialTrigger("plowLift", robot);
+        robot.getScheduler().schedule(plowUpPreset);
+        robot.tick(DT_TEN_MS);
+        assertFalse(robot.getRobotState().plowDeployed);
+
+        Command plowDownCanonical = AutoTrajectories.createSpatialTrigger("DEPLOY_PLOW", robot);
+        robot.getScheduler().schedule(plowDownCanonical);
+        robot.tick(DT_TEN_MS);
+        assertTrue(robot.getRobotState().plowDeployed);
+
+        Command plowUpCanonical = AutoTrajectories.createSpatialTrigger("RETRACT_PLOW", robot);
+        robot.getScheduler().schedule(plowUpCanonical);
+        robot.tick(DT_TEN_MS);
+        assertFalse(robot.getRobotState().plowDeployed);
+
+        Command visionPollen = AutoTrajectories.createSpatialTrigger("VISION_POLLEN", robot);
+        robot.getScheduler().schedule(visionPollen);
+        robot.tick(DT_TEN_MS);
+        assertEquals(VisionSubsystem.VisionMode.POLLEN_FLOOR, robot.getVision().getMode());
+
+        Command visionAprilTag = AutoTrajectories.createSpatialTrigger("VISION_APRILTAG", robot);
+        robot.getScheduler().schedule(visionAprilTag);
+        robot.tick(DT_TEN_MS);
+        assertEquals(VisionSubsystem.VisionMode.APRILTAG_HORIZON, robot.getVision().getMode());
+
+        int expectedShootMask = expectedIntakeMask | (ONE_INT << TurretSubsystem.SUBSYSTEM_ID);
+        Command shootCanonical = AutoTrajectories.createSpatialTrigger("SHOOT_VOLLEY", robot);
+        Command shootPreset = AutoTrajectories.createSpatialTrigger("shoot", robot);
+        assertTrue(shootCanonical instanceof ShootVolleyCommand);
+        assertTrue(shootPreset instanceof ShootVolleyCommand);
+        assertEquals(expectedShootMask, shootCanonical.requirementsMask());
+        assertEquals(expectedShootMask, shootPreset.requirementsMask());
+    }
+
+    @Test
+    public void verifyVisionForageG402MidlineObbGuardAndTangentialSliding() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        state.matchElapsedSec = ZERO_DOUBLE;
+
+        VisionForageAndScoreCommand forage = new VisionForageAndScoreCommand(
+                robot.getDrivetrain(),
+                robot.getIntakeTransfer(),
+                robot.getVision(),
+                state,
+                false);
+        robot.getScheduler().schedule(forage);
+
+        for (int i = ZERO_INT; i < BLANKOUT_CLEAR_TICKS; i++) {
+            robot.tick(DT_TEN_MS);
+        }
+        assertFalse(robot.getVision().isBlankoutActive());
+
+        robot.getLocalization().resetPose(RED_MIDLINE_POSE_X_M, RED_MIDLINE_POSE_Y_M, ZERO_DOUBLE);
+        state.pollenVisible = true;
+        state.pollenRobotRelative.set(OPPONENT_HALF_BALL_DX_M, ZERO_DOUBLE);
+        robot.tick(DT_TEN_MS);
+        assertEquals(ZERO_DOUBLE, state.desiredDriveInput.vx, EPS);
+
+        state.pollenRobotRelative.set(LEGAL_NEAR_MIDLINE_BALL_DX_M, ZERO_DOUBLE);
+        robot.tick(DT_TEN_MS);
+        assertEquals(ZERO_DOUBLE, state.desiredDriveInput.vx, EPS);
+
+        robot.getLocalization().resetPose(SLIDE_START_X_M, SLIDE_START_Y_M, ZERO_DOUBLE);
+        state.pollenVisible = true;
+        state.pollenRobotRelative.set(SLIDE_BALL_DX_M, SLIDE_BALL_DY_M);
+        boolean observedNonZeroSlide = false;
+        for (int i = ZERO_INT; i < SLIDE_TEST_TICKS; i++) {
+            stepKinematicRobot(robot, DT_TEN_MS);
+            assertTrue(FieldConfig.isOutsideHiveKeepout(state.pose.x, state.pose.y));
+            double speed = Math.hypot(state.desiredDriveInput.vx, state.desiredDriveInput.vy);
+            if (speed > MIN_DRIVE_SPEED_M_PER_S) {
+                observedNonZeroSlide = true;
+            }
+        }
+        assertTrue(observedNonZeroSlide);
+    }
+
+    @Test
+    public void verifyVisionForageTransitAroundHiveRedAndBlueDynamicSideSwitch() {
+        BioBuzzRobot redRobot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState redState = redRobot.getRobotState();
+        redState.matchElapsedSec = ZERO_DOUBLE;
+        redState.activeHiveCell = FieldConfig.HiveCell.AUDIENCE;
+        redState.refreshActiveHiveTarget();
+        redRobot.getIntakeTransfer().setPollenCount(FOUR_INT);
+        redRobot.getLocalization().resetPose(
+                RED_WRONG_SIDE_X_M,
+                RED_WRONG_SIDE_Y_M,
+                RED_WRONG_SIDE_HEADING_RAD);
+
+        VisionForageAndScoreCommand redTransit = new VisionForageAndScoreCommand(
+                redRobot.getDrivetrain(),
+                redRobot.getIntakeTransfer(),
+                redRobot.getVision(),
+                redState,
+                false);
+        redRobot.getScheduler().schedule(redTransit);
+
+        boolean redPassedBypassCorridor = false;
+        for (int tick = ZERO_INT; tick < TRANSIT_SCORE_MAX_TICKS; tick++) {
+            stepKinematicRobot(redRobot, DT_TEN_MS);
+            assertTrue(FieldConfig.isOutsideHiveKeepout(redState.pose.x, redState.pose.y));
+            assertTrue(redState.pose.x <= FieldConfig.ALLIANCE_MIDLINE_X_M);
+            if (Math.abs(redState.pose.x - FieldConfig.RED_HIVE_BYPASS_CORRIDOR_X_M)
+                    <= CORRIDOR_TOL_M) {
+                redPassedBypassCorridor = true;
+            }
+            if (redTransit.isFinished()) {
+                break;
+            }
+        }
+        assertTrue(redPassedBypassCorridor);
+        assertTrue(redTransit.isFinished());
+        assertEquals(FOUR_INT, redState.scoredPollenCount);
+        assertEquals(ZERO_INT, redState.pollenCount);
+
+        BioBuzzRobot blueRobot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.BLUE,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState blueState = blueRobot.getRobotState();
+        blueState.matchElapsedSec = ZERO_DOUBLE;
+        blueState.activeHiveCell = FieldConfig.HiveCell.SCORING;
+        blueState.refreshActiveHiveTarget();
+        blueRobot.getIntakeTransfer().setPollenCount(FOUR_INT);
+        blueRobot.getLocalization().resetPose(
+                BLUE_WRONG_SIDE_X_M,
+                BLUE_WRONG_SIDE_Y_M,
+                BLUE_WRONG_SIDE_HEADING_RAD);
+
+        VisionForageAndScoreCommand blueTransit = new VisionForageAndScoreCommand(
+                blueRobot.getDrivetrain(),
+                blueRobot.getIntakeTransfer(),
+                blueRobot.getVision(),
+                blueState,
+                false);
+        blueRobot.getScheduler().schedule(blueTransit);
+
+        boolean bluePassedBypassCorridor = false;
+        for (int tick = ZERO_INT; tick < TRANSIT_SCORE_MAX_TICKS; tick++) {
+            stepKinematicRobot(blueRobot, DT_TEN_MS);
+            assertTrue(FieldConfig.isOutsideHiveKeepout(blueState.pose.x, blueState.pose.y));
+            assertTrue(blueState.pose.x >= FieldConfig.ALLIANCE_MIDLINE_X_M);
+            if (Math.abs(blueState.pose.x - FieldConfig.BLUE_HIVE_BYPASS_CORRIDOR_X_M)
+                    <= CORRIDOR_TOL_M) {
+                bluePassedBypassCorridor = true;
+            }
+            if (blueTransit.isFinished()) {
+                break;
+            }
+        }
+        assertTrue(bluePassedBypassCorridor);
+        assertTrue(blueTransit.isFinished());
+        assertEquals(FOUR_INT, blueState.scoredPollenCount);
+        assertEquals(ZERO_INT, blueState.pollenCount);
+    }
+
     private static void verifyTrajectorySetGeometryAndSymmetry(
             KodiPathChain[] redChains,
             KodiPathChain[] blueChains,
@@ -351,6 +662,21 @@ public final class CommandsAndTrajectoriesTest {
                     if (enforcePartnerYCorridor) {
                         assertTrue(redPt.y >= FieldConfig.PARTNER_RED_MIN_Y_M - SYMMETRY_EPS);
                         assertTrue(bluePt.y <= FieldConfig.PARTNER_BLUE_MAX_Y_M + SYMMETRY_EPS);
+                        double redTotalLen = redSeg.arcLengthTable.totalLength();
+                        double sFrac = (redTotalLen > SYMMETRY_EPS)
+                                ? (redSeg.arcLengthTable.sAtT(t) / redTotalLen)
+                                : t;
+                        double redHeading = MathUtil.wrapAngleRad(
+                                redSeg.startHeadingRad
+                                        + sFrac * MathUtil.angleDiffRad(
+                                                redSeg.endHeadingRad,
+                                                redSeg.startHeadingRad));
+                        double halfLen = ChassisConfig.LENGTH_C1_RETRACTED_M * HALF;
+                        double halfWid = ChassisConfig.CHASSIS_WIDTH_M * HALF;
+                        double cornerClearance = Math.abs(halfLen * Math.sin(redHeading))
+                                + Math.abs(halfWid * Math.cos(redHeading));
+                        assertTrue(redPt.y - cornerClearance
+                                >= FieldConfig.FIELD_HALF_METERS - SYMMETRY_EPS);
                     }
                 }
             }
