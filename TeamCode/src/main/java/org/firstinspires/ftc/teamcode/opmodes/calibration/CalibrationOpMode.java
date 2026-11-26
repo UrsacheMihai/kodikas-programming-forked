@@ -1500,7 +1500,7 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         applyLimelightServoPosition(liveLimelightPwm);
         if (vision != null) {
-            vision.setAllianceFilterEnabled(true);
+            vision.setAllianceFilterEnabled(false);
             vision.readSensors(dtSeconds);
             vision.compute(dtSeconds);
             vision.writeActuators();
