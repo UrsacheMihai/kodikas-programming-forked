@@ -1479,7 +1479,7 @@ public final class CalibrationOpMode extends KodiOpMode {
             snapshot.liveLimelightPwm = liveLimelightPwm;
         }
 
-        if (false && l2Val >= USB_UPLOAD_L2_THRESHOLD && shareRising) {
+        if (l2Val >= USB_UPLOAD_L2_THRESHOLD && shareRising) {
             dispatchUsbAssetUpload();
         } else {
             if (shareRising) {
