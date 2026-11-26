@@ -1040,6 +1040,354 @@ public final class CalibrationOpModeTest {
         opMode.stopMatch();
     }
 
+    @Test
+    public void verifyZeroServoMotionDuringInitAndPage2EndpointLatchingToDump() throws IOException {
+        File dumpFile = tempFolder.newFile(DUMP_FILE_NAME);
+        Gamepad gamepad = new Gamepad();
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setDumpFileForTest(dumpFile);
+        opMode.setGamepadForTest(gamepad);
+        opMode.initialize();
+
+        assertFalse(opMode.getTurretServo().isFlushedOnce());
+        assertFalse(opMode.getHoodServo().isFlushedOnce());
+        assertFalse(opMode.getPlowServo().isFlushedOnce());
+        assertFalse(opMode.getLimelightServo().isFlushedOnce());
+
+        for (int i = ZERO_INT; i < BLANKOUT_CLEAR_TICKS; i++) {
+            opMode.tickInitLoop();
+        }
+        assertFalse(opMode.getTurretServo().isFlushedOnce());
+        assertFalse(opMode.getHoodServo().isFlushedOnce());
+        assertFalse(opMode.getPlowServo().isFlushedOnce());
+        assertFalse(opMode.getLimelightServo().isFlushedOnce());
+
+        opMode.startMatch();
+        assertTrue(opMode.getTurretServo().isFlushedOnce());
+        assertTrue(opMode.getHoodServo().isFlushedOnce());
+        assertTrue(opMode.getPlowServo().isFlushedOnce());
+        assertTrue(opMode.getLimelightServo().isFlushedOnce());
+        assertEquals(
+                IntakeConfig.PLOW_LIFTED_POSITION,
+                opMode.getPlowServo().getLastWrittenPosition(),
+                TIGHT_EPS);
+        assertEquals(
+                SensorConfig.LIMELIGHT_APRILTAG_SERVO_NORM,
+                opMode.getLimelightServo().getLastWrittenPosition(),
+                TIGHT_EPS);
+
+        opMode.setActivePage(CalibrationOpMode.InspectorPage.SERVOS_AND_MOTORS_POWER_INSPECTOR);
+        opMode.setSelectedMotor(CalibrationOpMode.MotorTarget.ALL_STOP);
+        opMode.setSelectedServo(CalibrationOpMode.ServoTarget.PLOW);
+
+        pressDpadUp(opMode, gamepad);
+        pressDpadUp(opMode, gamepad);
+        double expectedLifted = IntakeConfig.PLOW_LIFTED_POSITION + TWO_DOUBLE * CalibrationOpMode.COARSE_SERVO_STEP;
+        pressCross(opMode, gamepad);
+        assertEquals(expectedLifted, opMode.getSnapshot().plowLiftedPos, TIGHT_EPS);
+
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            pressDpadUp(opMode, gamepad);
+        }
+        double expectedDeployed = expectedLifted + TWELVE_INT * CalibrationOpMode.COARSE_SERVO_STEP;
+        pressCircle(opMode, gamepad);
+        assertEquals(expectedDeployed, opMode.getSnapshot().plowDeployedPos, TIGHT_EPS);
+
+        opMode.setSelectedServo(CalibrationOpMode.ServoTarget.HOOD);
+        double startHood = opMode.getSnapshot().liveHoodPwm;
+        pressDpadUp(opMode, gamepad);
+        double expectedHoodMin = startHood + CalibrationOpMode.COARSE_SERVO_STEP;
+        pressCross(opMode, gamepad);
+        assertEquals(expectedHoodMin, opMode.getSnapshot().hoodMinClamp, TIGHT_EPS);
+
+        for (int i = ZERO_INT; i < TWENTY_FOUR_INT; i++) {
+            pressDpadUp(opMode, gamepad);
+        }
+        double expectedHoodMax = expectedHoodMin + TWENTY_FOUR_INT * CalibrationOpMode.COARSE_SERVO_STEP;
+        pressCircle(opMode, gamepad);
+        assertEquals(expectedHoodMax, opMode.getSnapshot().hoodMaxClamp, TIGHT_EPS);
+
+        pressOptions(opMode, gamepad);
+        assertTrue(opMode.isLastSaveSucceeded());
+        String dumpText = new String(Files.readAllBytes(dumpFile.toPath()), StandardCharsets.UTF_8);
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PLOW_LIFTED_POSITION = %.4f;",
+                expectedLifted)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PLOW_DEPLOYED_POSITION = %.4f;",
+                expectedDeployed)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double HOOD_MIN_CLAMP = %.3f;",
+                expectedHoodMin)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double HOOD_MAX_CLAMP = %.3f;",
+                expectedHoodMax)));
+        assertTrue(opMode.getLastDumpSummary().contains(String.format(
+                Locale.US,
+                "Plow=(%.4f/%.4f)",
+                expectedLifted,
+                expectedDeployed)));
+
+        opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyPage4SchmittHysteresisFeedGateManualForceAndPage2CoupledShoot() {
+        double[] leftFlyRpmHolder = new double[] {PAGE4_UNDERSPEED_RPM};
+        double[] rightFlyRpmHolder = new double[] {PAGE4_UNDERSPEED_RPM};
+        DcMotorEx mockLeftFly = createVariableRpmMockMotor(
+                MOCK_MOTOR_AMPS, leftFlyRpmHolder, TurretConfig.FLYWHEEL_TICKS_PER_REV);
+        DcMotorEx mockRightFly = createVariableRpmMockMotor(
+                MOCK_MOTOR_AMPS, rightFlyRpmHolder, TurretConfig.FLYWHEEL_TICKS_PER_REV);
+
+        Gamepad gamepad = new Gamepad();
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setGamepadForTest(gamepad);
+        opMode.setMotorsForTest(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                mockLeftFly,
+                mockRightFly);
+        opMode.initialize();
+        opMode.startMatch();
+
+        opMode.setActivePage(CalibrationOpMode.InspectorPage.DISTANCE_SHOT_HOOD_AND_LUT_TUNER);
+        gamepad.right_trigger = TRIGGER_EIGHTY;
+        gamepad.cross = true;
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertFalse(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_WAITING_RPM, opMode.getPage4FeedGateStatus());
+        assertEquals(ZERO_DOUBLE, opMode.getTransferMotor().getLastAppliedPower(), TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, opMode.getOuttakeMotor().getLastAppliedPower(), TIGHT_EPS);
+
+        leftFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        rightFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertTrue(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_READY_FEEDING, opMode.getPage4FeedGateStatus());
+        assertEquals(IntakeConfig.TRANSFER_FEED_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(IntakeConfig.OUTTAKE_FEED_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+
+        double minorSagRpm = 4100.0;
+        leftFlyRpmHolder[ZERO_INT] = minorSagRpm;
+        rightFlyRpmHolder[ZERO_INT] = minorSagRpm;
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertTrue(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_READY_FEEDING, opMode.getPage4FeedGateStatus());
+        assertEquals(IntakeConfig.TRANSFER_FEED_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+
+        double deepSagRpm = 3600.0;
+        leftFlyRpmHolder[ZERO_INT] = deepSagRpm;
+        rightFlyRpmHolder[ZERO_INT] = deepSagRpm;
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertFalse(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_WAITING_RPM, opMode.getPage4FeedGateStatus());
+        assertEquals(ZERO_DOUBLE, opMode.getTransferMotor().getTargetPower(), TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, opMode.getOuttakeMotor().getLastAppliedPower(), TIGHT_EPS);
+
+        double midRecoveryRpm = 4000.0;
+        leftFlyRpmHolder[ZERO_INT] = midRecoveryRpm;
+        rightFlyRpmHolder[ZERO_INT] = midRecoveryRpm;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertFalse(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_WAITING_RPM, opMode.getPage4FeedGateStatus());
+        assertEquals(ZERO_DOUBLE, opMode.getTransferMotor().getLastAppliedPower(), TIGHT_EPS);
+
+        leftFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        rightFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertTrue(opMode.isFlywheelReady());
+        assertEquals(CalibrationOpMode.FEED_GATE_READY_FEEDING, opMode.getPage4FeedGateStatus());
+        assertEquals(IntakeConfig.TRANSFER_FEED_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+
+        leftFlyRpmHolder[ZERO_INT] = ZERO_DOUBLE;
+        rightFlyRpmHolder[ZERO_INT] = ZERO_DOUBLE;
+        gamepad.left_trigger = TRIGGER_EIGHTY;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertEquals(CalibrationOpMode.FEED_GATE_MANUAL_FORCE, opMode.getPage4FeedGateStatus());
+        assertEquals(IntakeConfig.TRANSFER_FEED_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(IntakeConfig.OUTTAKE_FEED_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+
+        gamepad.left_trigger = ZERO_FLOAT;
+        gamepad.right_trigger = ZERO_FLOAT;
+        gamepad.cross = false;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        opMode.setActivePage(CalibrationOpMode.InspectorPage.SERVOS_AND_MOTORS_POWER_INSPECTOR);
+        opMode.setSelectedMotor(CalibrationOpMode.MotorTarget.TRANSFER_AND_OUTTAKE);
+        gamepad.cross = true;
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertTrue(opMode.getLeftFlywheel().getLastAppliedPower() >= TurretConfig.FLYWHEEL_WARM_IDLE_POWER - EPS);
+        assertTrue(opMode.getRightFlywheel().getLastAppliedPower() >= TurretConfig.FLYWHEEL_WARM_IDLE_POWER - EPS);
+        assertEquals(ZERO_DOUBLE, opMode.getTransferMotor().getLastAppliedPower(), TIGHT_EPS);
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertEquals(CalibrationOpMode.BREAKAWAY_TEST_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(CalibrationOpMode.BREAKAWAY_TEST_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+        gamepad.cross = false;
+
+        gamepad.circle = true;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertEquals(ZERO_DOUBLE, opMode.getLeftFlywheel().getLastAppliedPower(), TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, opMode.getRightFlywheel().getLastAppliedPower(), TIGHT_EPS);
+        assertEquals(-IntakeConfig.OUTTAKE_REVERSE_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(-IntakeConfig.OUTTAKE_REVERSE_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+        gamepad.circle = false;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        opMode.setSelectedMotor(CalibrationOpMode.MotorTarget.SHOOT_WITH_FLYWHEELS);
+        leftFlyRpmHolder[ZERO_INT] = PAGE4_UNDERSPEED_RPM;
+        rightFlyRpmHolder[ZERO_INT] = PAGE4_UNDERSPEED_RPM;
+        gamepad.right_trigger = TRIGGER_EIGHTY;
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertTrue(opMode.getLeftFlywheel().getLastAppliedPower() > TurretConfig.FLYWHEEL_WARM_IDLE_POWER);
+        assertEquals(ZERO_DOUBLE, opMode.getTransferMotor().getLastAppliedPower(), TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, opMode.getOuttakeMotor().getLastAppliedPower(), TIGHT_EPS);
+
+        leftFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        rightFlyRpmHolder[ZERO_INT] = PAGE4_READY_RPM;
+        for (int i = ZERO_INT; i < TWELVE_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertEquals(IntakeConfig.TRANSFER_FEED_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(IntakeConfig.OUTTAKE_FEED_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+
+        gamepad.right_trigger = ZERO_FLOAT;
+        gamepad.circle = true;
+        for (int i = ZERO_INT; i < TWENTY_FOUR_INT; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertEquals(ZERO_DOUBLE, opMode.getLeftFlywheel().getLastAppliedPower(), TIGHT_EPS);
+        assertEquals(-IntakeConfig.OUTTAKE_REVERSE_POWER, opMode.getTransferMotor().getLastAppliedPower(), EPS);
+        assertEquals(-IntakeConfig.OUTTAKE_REVERSE_POWER, opMode.getOuttakeMotor().getLastAppliedPower(), EPS);
+        gamepad.circle = false;
+
+        opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyPinpointAndColorI2cHealthDiagnosticsAndRawEncoders() {
+        MockPinpointProbe pinpointProbe = new MockPinpointProbe();
+        MockColorProbe colorProbe = new MockColorProbe();
+        Gamepad gamepad = new Gamepad();
+
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setGamepadForTest(gamepad);
+        opMode.setPinpointProbeForTest(pinpointProbe);
+        opMode.setColorProbeForTest(colorProbe);
+        opMode.initialize();
+
+        pinpointProbe.setState(1234, -567, Math.toRadians(45.0));
+        opMode.tickInitLoop();
+        opMode.tickInitLoop();
+        assertEquals(CalibrationOpMode.PP_HEALTH_READY, opMode.getPinpointI2cHealth());
+        assertEquals(CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID, opMode.getPinpointDeviceId());
+        assertEquals(1234, opMode.getCurrentEncoderX());
+        assertEquals(-567, opMode.getCurrentEncoderY());
+        assertEquals(45.0, opMode.getCurrentHeadingDeg(), EPS);
+        assertEquals(CalibrationOpMode.COLOR_HEALTH_OK_40HZ, opMode.getColorI2cHealth());
+
+        opMode.startMatch();
+
+        pinpointProbe.setHealth(
+                CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID,
+                GoBildaPinpointDriver.DeviceStatus.CALIBRATING);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_CALIBRATING, opMode.getPinpointI2cHealth());
+
+        pinpointProbe.setHealth(
+                CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID,
+                GoBildaPinpointDriver.DeviceStatus.FAULT_NO_PODS_DETECTED);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_FAULT_NO_PODS, opMode.getPinpointI2cHealth());
+
+        pinpointProbe.setHealth(
+                CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID,
+                GoBildaPinpointDriver.DeviceStatus.FAULT_IMU_RUNAWAY);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_FAULT_IMU_RUNAWAY, opMode.getPinpointI2cHealth());
+
+        pinpointProbe.setHealth(
+                CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID,
+                GoBildaPinpointDriver.DeviceStatus.FAULT_BAD_READ);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_DEAD_NACK, opMode.getPinpointI2cHealth());
+
+        pinpointProbe.setHealth(ZERO_INT, GoBildaPinpointDriver.DeviceStatus.READY);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_DEAD_NACK, opMode.getPinpointI2cHealth());
+
+        colorProbe.setReading(ZERO_DOUBLE, YELLOW_R, YELLOW_G, YELLOW_B);
+        opMode.tickLoop(DT_TWENTY_MS);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.COLOR_HEALTH_DEAD_NACK, opMode.getColorI2cHealth());
+
+        colorProbe.setReading(POLLEN_ENTER_MM, YELLOW_R, YELLOW_G, YELLOW_B);
+        opMode.setActivePage(CalibrationOpMode.InspectorPage.PINPOINT_SPIN_OFFSET_SOLVER);
+        pinpointProbe.setHealth(
+                CalibrationOpMode.PINPOINT_EXPECTED_DEVICE_ID,
+                GoBildaPinpointDriver.DeviceStatus.READY);
+        opMode.tickLoop(DT_TWENTY_MS);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_READY, opMode.getPinpointI2cHealth());
+        assertEquals(CalibrationOpMode.COLOR_HEALTH_OK_40HZ, opMode.getColorI2cHealth());
+
+        opMode.setPinpointProbeForTest(null);
+        opMode.setColorProbeForTest(null);
+        opMode.tickLoop(DT_TWENTY_MS);
+        opMode.tickLoop(DT_TWENTY_MS);
+        assertEquals(CalibrationOpMode.PP_HEALTH_DEAD_NACK, opMode.getPinpointI2cHealth());
+        assertEquals(CalibrationOpMode.COLOR_HEALTH_DEAD_NACK, opMode.getColorI2cHealth());
+
+        opMode.stopMatch();
+    }
+
+    private static DcMotorEx createPowerTrackingMotor(double[] powerHolder) {
+        return (DcMotorEx) Proxy.newProxyInstance(
+                DcMotorEx.class.getClassLoader(),
+                new Class<?>[] {DcMotorEx.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("setPower".equals(name) && args != null && args.length == ONE_INT) {
+                        powerHolder[ZERO_INT] = ((Double) args[ZERO_INT]).doubleValue();
+                        return null;
+                    }
+                    Class<?> rt = method.getReturnType();
+                    if (rt == boolean.class) {
+                        return Boolean.FALSE;
+                    }
+                    if (rt == int.class) {
+                        return Integer.valueOf(ZERO_INT);
+                    }
+                    if (rt == double.class) {
+                        return Double.valueOf(ZERO_DOUBLE);
+                    }
+                    return null;
+                });
+    }
+
     private static DcMotorEx createMockMotor(double amps, double rpm, double ticksPerRev) {
         return createVariableRpmMockMotor(amps, new double[] {rpm}, ticksPerRev);
     }
