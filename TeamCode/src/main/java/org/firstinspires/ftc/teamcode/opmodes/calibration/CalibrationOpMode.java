@@ -1770,8 +1770,8 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         int coarseDir = (dpadUpRising ? ONE_INT : ZERO_INT) - (dpadDownRising ? ONE_INT : ZERO_INT);
         int fineDir = (dpadRightRising ? ONE_INT : ZERO_INT) - (dpadLeftRising ? ONE_INT : ZERO_INT);
-        if (coarseDir != ZERO_INT) {
-            adjustActiveLutField(coarseDir, ZERO_INT);
+        if (coarseDir != ZERO_INT || fineDir != ZERO_INT) {
+            adjustActiveLutField(coarseDir, fineDir);
         }
 
         liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
