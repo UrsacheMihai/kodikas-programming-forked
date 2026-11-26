@@ -2464,6 +2464,12 @@ public final class CalibrationOpMode extends KodiOpMode {
             return BREAKAWAY_TEST_POWER;
         }
         if (circleHeld) {
+            if (selectedMotor == MotorTarget.TRANSFER_AND_OUTTAKE
+                    || selectedMotor == MotorTarget.TRANSFER_ONLY
+                    || selectedMotor == MotorTarget.OUTTAKE_ONLY
+                    || selectedMotor == MotorTarget.SHOOT_WITH_FLYWHEELS) {
+                return -IntakeConfig.OUTTAKE_REVERSE_POWER;
+            }
             return -BREAKAWAY_TEST_POWER;
         }
         double triggerDelta = ZERO_DOUBLE;
