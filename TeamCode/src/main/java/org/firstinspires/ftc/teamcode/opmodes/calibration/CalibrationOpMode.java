@@ -1659,12 +1659,18 @@ public final class CalibrationOpMode extends KodiOpMode {
         if (triangleRising) {
             imuAuditRunning = false;
             spinRecording = false;
-            deadWheelCalibrator.reset();
-            imuAuditElapsedSec = ZERO_DOUBLE;
-            imuSampleAccumSec = ZERO_DOUBLE;
-            imuAuditPassed = false;
-            forwardPushLatched = false;
-            strafePushLatched = false;
+            if (pinpointStep == PinpointStep.IMU_10S_AUDIT) {
+                deadWheelCalibrator.resetImuSamplesOnly();
+                imuAuditElapsedSec = ZERO_DOUBLE;
+                imuSampleAccumSec = ZERO_DOUBLE;
+                imuAuditPassed = false;
+            } else if (pinpointStep == PinpointStep.PUSH_FORWARD_POLARITY) {
+                forwardPushLatched = false;
+            } else if (pinpointStep == PinpointStep.PUSH_LEFT_POLARITY) {
+                strafePushLatched = false;
+            } else if (pinpointStep == PinpointStep.SPIN_TO_SOLVE_OFFSETS) {
+                deadWheelCalibrator.resetSpinSamplesOnly();
+            }
             if (pinpointProbe != null) {
                 pinpointProbe.reset();
                 pollPinpoint();
