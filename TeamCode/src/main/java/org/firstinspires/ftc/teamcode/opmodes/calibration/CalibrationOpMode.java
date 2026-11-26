@@ -1884,7 +1884,7 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         double transferTarget = ZERO_DOUBLE;
         double outtakeTarget = ZERO_DOUBLE;
-        boolean manualForceFeed = false;
+        boolean manualForceFeed = spinRequested && l2Pressed && crossHeld && !circleHeld;
         if (circleHeld) {
             transferTarget = -IntakeConfig.TRANSFER_REVERSE_POWER;
             outtakeTarget = -IntakeConfig.OUTTAKE_REVERSE_POWER;
