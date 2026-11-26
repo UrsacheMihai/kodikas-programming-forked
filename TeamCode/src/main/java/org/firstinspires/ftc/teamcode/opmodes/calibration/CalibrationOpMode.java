@@ -3476,7 +3476,12 @@ public final class CalibrationOpMode extends KodiOpMode {
         double us = SERVO_PWM_MIN_US
                 + SERVO_PWM_SPAN_US * MathUtil.clamp(normPos, ZERO_DOUBLE, ONE_DOUBLE);
         sb.setLength(ZERO_INT);
-        sb.append(String.format(java.util.Locale.US, "%.3f|%.0fus|%.1fdeg", normPos, us, physDeg));
+        appendFixedDouble(sb, normPos, THREE_DEC);
+        sb.append(SEP_PIPE);
+        appendFixedDouble(sb, us, ZERO_DEC);
+        sb.append(UNIT_US_PIPE);
+        appendFixedDouble(sb, physDeg, ONE_DEC);
+        sb.append(UNIT_DEG);
     }
 
     private void formatPairInto(StringBuilder sb, double a, double b, int decimals) {
