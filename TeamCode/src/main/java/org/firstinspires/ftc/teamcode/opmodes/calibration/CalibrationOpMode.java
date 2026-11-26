@@ -2911,7 +2911,10 @@ public final class CalibrationOpMode extends KodiOpMode {
             pinpointI2cHealth = PP_HEALTH_CALIBRATING;
         } else if (status == GoBildaPinpointDriver.DeviceStatus.FAULT_NO_PODS_DETECTED) {
             pinpointI2cHealth = PP_HEALTH_FAULT_NO_PODS;
-
+        } else if (status == GoBildaPinpointDriver.DeviceStatus.FAULT_X_POD_NOT_DETECTED) {
+            pinpointI2cHealth = PP_HEALTH_FAULT_X_POD;
+        } else if (status == GoBildaPinpointDriver.DeviceStatus.FAULT_Y_POD_NOT_DETECTED) {
+            pinpointI2cHealth = PP_HEALTH_FAULT_Y_POD;
         } else if (status == GoBildaPinpointDriver.DeviceStatus.FAULT_IMU_RUNAWAY) {
             pinpointI2cHealth = PP_HEALTH_FAULT_IMU_RUNAWAY;
         } else {
