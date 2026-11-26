@@ -1573,7 +1573,9 @@ public final class CalibrationOpMode extends KodiOpMode {
         if (stepDelta != ZERO_DOUBLE) {
             jogSelectedServo(stepDelta);
         }
-
+        if (selectedMotor == MotorTarget.ALL_STOP) {
+            latchPage2ServoEndpointsIfAllStop(crossRising, circleRising);
+        }
         flushAllFourServos();
 
         if (triangleRising) {
