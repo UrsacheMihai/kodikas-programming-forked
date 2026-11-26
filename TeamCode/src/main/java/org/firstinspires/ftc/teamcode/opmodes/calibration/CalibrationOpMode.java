@@ -2498,7 +2498,7 @@ public final class CalibrationOpMode extends KodiOpMode {
             double vx = ControlsConfig.readForward(gamepad1);
             double vy = ControlsConfig.readStrafe(gamepad1);
             double omega = ControlsConfig.readTurn(gamepad1);
-            double vyComp = vy;
+            double vyComp = vy * ChassisConfig.LATERAL_MULTIPLIER;
             flRaw = vx - vyComp - omega;
             frRaw = vx + vyComp + omega;
             blRaw = vx + vyComp - omega;
