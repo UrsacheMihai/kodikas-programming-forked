@@ -1134,7 +1134,6 @@ public final class CalibrationOpMode extends KodiOpMode {
         hoodServo.setTargetPosition(liveHoodPwm);
         plowServo.setTargetPosition(livePlowPwm);
         limelightServo.setTargetPosition(liveLimelightPwm);
-        flushAllFourServos();
 
         if (vision != null) {
             vision.setMode(VisionSubsystem.VisionMode.APRILTAG_HORIZON);
@@ -2443,7 +2442,6 @@ public final class CalibrationOpMode extends KodiOpMode {
         hoodServo.setTargetPosition(liveHoodPwm);
         plowServo.setTargetPosition(livePlowPwm);
         limelightServo.setTargetPosition(liveLimelightPwm);
-        flushAllFourServos();
         turretServo.flush();
         hoodServo.flush();
         plowServo.flush();
