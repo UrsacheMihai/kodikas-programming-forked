@@ -1345,7 +1345,12 @@ public final class BioBuzzFullMatchSimulationTest {
                 redSoloReport.consoleTelemetry,
                 AUTO_CONSOLE_TELEMETRY_PACKET_COUNT);
 
-        assertTrue(redSoloReport.projectiles.get(ZERO_INT).hitCellOpening);
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.AUDIENCE,
+                    redSoloReport.projectiles.get(i).targetCell);
+            assertTrue(redSoloReport.projectiles.get(i).hitCellOpening);
+        }
         for (int i = FOUR_INT; i < TWELVE_INT; i++) {
             assertEquals(
                     FieldConfig.HiveCell.SCORING,
