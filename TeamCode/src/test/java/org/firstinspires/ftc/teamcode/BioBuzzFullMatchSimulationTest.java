@@ -1729,7 +1729,7 @@ public final class BioBuzzFullMatchSimulationTest {
                     }
                     double intakeTargetX = belowLoadingCorridor
                             ? TELEOP_SHOT_BASE_X_M
-                            : TELEOP_LZ_TARGET_X_M;
+                            : (stagedOutsideLzForCycle ? TELEOP_LZ_TARGET_X_M : TELEOP_LZ_STAGE_X_M);
                     double dx = intakeTargetX - state.pose.x;
                     double dy = TELEOP_LZ_TARGET_Y_M - state.pose.y;
                     double dist = Math.hypot(dx, dy);
