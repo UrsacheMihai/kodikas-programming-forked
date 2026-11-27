@@ -15,7 +15,16 @@ if (-not (Test-Path $AdbExe)) {
     exit 1
 }
 
+# Clear any stale 'offline' Wi-Fi sessions so USB or fresh Wi-Fi never collides
+& $AdbExe disconnect | Out-Null
+
 $devicesOut = (& $AdbExe devices) -join "`n"
+if ($devicesOut -notmatch "(?m)^\S+\s+device\s*$") {
+    Write-Host "No USB Control Hub detected; trying Control Hub Wi-Fi ($WifiHub)..." -ForegroundColor Yellow
+    & $AdbExe connect $WifiHub
+    Start-Sleep -Seconds 1
+    $devicesOut = (& $AdbExe devices) -join "`n"
+}
 
 & $AdbExe devices
 if ($devicesOut -notmatch "(?m)^\S+\s+device\s*$") {
