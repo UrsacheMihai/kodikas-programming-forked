@@ -273,6 +273,84 @@ public class TeamCodeComplianceAuditTest {
         }
     }
 
+    @Test
+    public void verifyZeroJavaNioFileImportsAcrossMainSources() throws IOException {
+        List<File> mainFiles = new ArrayList<>();
+        collectJavaFiles(resolveDirectory(TEAMCODE_MAIN_REL, LOCAL_MAIN_REL), mainFiles);
+        collectJavaFiles(resolveDirectory(FTCLIB_MAIN_REL, FTCLIB_LOCAL_MAIN_REL), mainFiles);
+        assertTrue(mainFiles.size() > ZERO);
+
+        for (int i = ZERO; i < mainFiles.size(); i++) {
+            File file = mainFiles.get(i);
+            String source = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            assertFalse(
+                    file.getPath() + " must not import java.nio.file (Android API 25 crash)",
+                    source.contains(FORBIDDEN_NIO_FILE_IMPORT));
+        }
+    }
+
+    @Test
+    public void verifyZeroHotLoopHeapAllocationsViaThreadMxBean() throws Exception {
+        TelemetryCompact compact = new TelemetryCompact(
+                null,
+                TelemetryCompact.DEFAULT_TRANSMISSION_INTERVAL_MS);
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                null,
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                false);
+        RobotState rs = robot.getRobotState();
+
+        for (int i = ZERO; i < WARMUP_TICKS; i++) {
+            robot.tick(HOT_LOOP_DT_SEC);
+            compact.advanceClockSeconds(HOT_LOOP_DT_SEC);
+            if (compact.beginTick()) {
+                compact.addPose2d("Pose", rs.pose);
+                compact.addInt("Pollen", rs.pollenCount);
+                compact.addDouble("Batt", rs.batteryVoltage, TWO_DECIMALS);
+                compact.addDouble("LoopHz", rs.loopHz, ONE_DECIMAL);
+                compact.commitTick();
+            }
+        }
+
+        Class<?> mgmtFactoryClass = Class.forName("java.lang.management.ManagementFactory");
+        Object threadMx = mgmtFactoryClass.getMethod("getThreadMXBean").invoke(null);
+        Class<?> sunThreadMxClass = Class.forName("com.sun.management.ThreadMXBean");
+        assertTrue((Boolean) sunThreadMxClass.getMethod("isThreadAllocatedMemorySupported").invoke(threadMx));
+        if (!(Boolean) sunThreadMxClass.getMethod("isThreadAllocatedMemoryEnabled").invoke(threadMx)) {
+            sunThreadMxClass.getMethod("setThreadAllocatedMemoryEnabled", boolean.class)
+                    .invoke(threadMx, Boolean.TRUE);
+        }
+        Method getAllocBytes = sunThreadMxClass.getMethod("getThreadAllocatedBytes", long.class);
+        long tid = Thread.currentThread().getId();
+        Object[] tidArgs = new Object[] {Long.valueOf(tid)};
+        long calibrateA = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+        long calibrateB = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+        long invokeBoxingOverheadBytes = calibrateB - calibrateA;
+
+        long beforeBytes = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+
+        for (int i = ZERO; i < MEASURED_TICKS; i++) {
+            robot.tick(HOT_LOOP_DT_SEC);
+            compact.advanceClockSeconds(HOT_LOOP_DT_SEC);
+            if (compact.beginTick()) {
+                compact.addPose2d("Pose", rs.pose);
+                compact.addInt("Pollen", rs.pollenCount);
+                compact.addDouble("Batt", rs.batteryVoltage, TWO_DECIMALS);
+                compact.addDouble("LoopHz", rs.loopHz, ONE_DECIMAL);
+                compact.commitTick();
+            }
+        }
+
+        long afterBytes = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+        long allocatedBytes = (afterBytes - beforeBytes) - invokeBoxingOverheadBytes;
+        assertEquals(
+                "Steady-state BioBuzzRobot.tick + TelemetryCompact allocated bytes across 1000 ticks",
+                ZERO_ALLOCATED_BYTES,
+                allocatedBytes);
+    }
+
     private static String extractMethodBody(String source, String methodSignaturePrefix) {
         int sigIdx = source.indexOf(methodSignaturePrefix);
         assertTrue("Missing method " + methodSignaturePrefix, sigIdx != NOT_FOUND);
