@@ -1359,6 +1359,99 @@ public final class BioBuzzFullMatchSimulationTest {
             assertTrue(redSoloReport.projectiles.get(i).hitCellOpening);
         }
 
+        File blueSoloSessionFile = tempFolder.newFile("blue_solo_pose.json");
+        SimulationRunReport blueSoloReport = runAutonomousSimulation(
+                new BlueSoloAuto(),
+                AutoTrajectories.buildSolo(FieldConfig.Alliance.BLUE).allChains(),
+                FieldConfig.BLUE_SCORING_TAG_IDS[ZERO_INT],
+                false,
+                blueSoloSessionFile);
+
+        assertEquals(SIXTEEN_INT, blueSoloReport.finalScoredPollen);
+        assertEquals(TWO_INT, blueSoloReport.finalHiveTipCount);
+        assertEquals(FOUR_INT, blueSoloReport.finalCellPollenCount);
+        assertEquals(SIXTEEN_INT, blueSoloReport.projectilesLaunched);
+        assertEquals(SIXTEEN_INT, blueSoloReport.projectilesHit);
+        assertTrue(blueSoloReport.audienceFlowerDislodged);
+        assertTrue(blueSoloReport.scoringFlowerDislodged);
+        assertTrue(blueSoloReport.hiveTipped);
+        assertEquals(ZERO_LONG, blueSoloReport.forbiddenIdleOrFullOrFeedPolls);
+        verifyConsoleTelemetryPackets(
+                blueSoloReport.consoleTelemetry,
+                AUTO_CONSOLE_TELEMETRY_PACKET_COUNT);
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.SCORING,
+                    blueSoloReport.projectiles.get(i).targetCell);
+        }
+        for (int i = FOUR_INT; i < TWELVE_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.AUDIENCE,
+                    blueSoloReport.projectiles.get(i).targetCell);
+        }
+        for (int i = TWELVE_INT; i < SIXTEEN_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.SCORING,
+                    blueSoloReport.projectiles.get(i).targetCell);
+        }
+
+        File redPartnerSessionFile = tempFolder.newFile("red_partner_pose.json");
+        SimulationRunReport redPartnerReport = runAutonomousSimulation(
+                new RedPartnerAuto(),
+                AutoTrajectories.buildPartner(FieldConfig.Alliance.RED).allChains(),
+                FieldConfig.RED_AUDIENCE_TAG_IDS[ZERO_INT],
+                false,
+                redPartnerSessionFile);
+
+        assertEquals(EIGHT_INT, redPartnerReport.finalScoredPollen);
+        assertEquals(TWO_INT, redPartnerReport.finalHiveTipCount);
+        assertEquals(ZERO_INT, redPartnerReport.finalCellPollenCount);
+        assertEquals(EIGHT_INT, redPartnerReport.projectilesLaunched);
+        assertEquals(EIGHT_INT, redPartnerReport.projectilesHit);
+        assertFalse(redPartnerReport.audienceFlowerDislodged);
+        assertTrue(redPartnerReport.scoringFlowerDislodged);
+        assertTrue(redPartnerReport.hiveTipped);
+        assertTrue(redPartnerReport.minYCoordM
+                >= FieldConfig.PARTNER_RED_MIN_Y_M - PARTNER_CORRIDOR_TOL_M);
+        assertEquals(ZERO_LONG, redPartnerReport.forbiddenIdleOrFullOrFeedPolls);
+        verifyConsoleTelemetryPackets(
+                redPartnerReport.consoleTelemetry,
+                AUTO_CONSOLE_TELEMETRY_PACKET_COUNT);
+        for (int i = ZERO_INT; i < EIGHT_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.SCORING,
+                    redPartnerReport.projectiles.get(i).targetCell);
+        }
+
+        File bluePartnerSessionFile = tempFolder.newFile("blue_partner_pose.json");
+        SimulationRunReport bluePartnerReport = runAutonomousSimulation(
+                new BluePartnerAuto(),
+                AutoTrajectories.buildPartner(FieldConfig.Alliance.BLUE).allChains(),
+                FieldConfig.BLUE_SCORING_TAG_IDS[ZERO_INT],
+                false,
+                bluePartnerSessionFile);
+
+        assertEquals(EIGHT_INT, bluePartnerReport.finalScoredPollen);
+        assertEquals(TWO_INT, bluePartnerReport.finalHiveTipCount);
+        assertEquals(ZERO_INT, bluePartnerReport.finalCellPollenCount);
+        assertEquals(EIGHT_INT, bluePartnerReport.projectilesLaunched);
+        assertEquals(EIGHT_INT, bluePartnerReport.projectilesHit);
+        assertFalse(bluePartnerReport.audienceFlowerDislodged);
+        assertTrue(bluePartnerReport.scoringFlowerDislodged);
+        assertTrue(bluePartnerReport.hiveTipped);
+        assertTrue(bluePartnerReport.maxYCoordM
+                <= FieldConfig.PARTNER_BLUE_MAX_Y_M + PARTNER_CORRIDOR_TOL_M);
+        assertEquals(ZERO_LONG, bluePartnerReport.forbiddenIdleOrFullOrFeedPolls);
+        verifyConsoleTelemetryPackets(
+                bluePartnerReport.consoleTelemetry,
+                AUTO_CONSOLE_TELEMETRY_PACKET_COUNT);
+        for (int i = ZERO_INT; i < EIGHT_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.AUDIENCE,
+                    bluePartnerReport.projectiles.get(i).targetCell);
+        }
+
+
     }
 
     private SimulationRunReport runAutonomousSimulation(
