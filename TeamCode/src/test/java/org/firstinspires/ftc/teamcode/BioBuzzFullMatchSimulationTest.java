@@ -97,7 +97,7 @@ public final class BioBuzzFullMatchSimulationTest {
     private static final double DRIVE_MOTOR_TIME_CONSTANT_SEC = 0.010;
     private static final double FLYWHEEL_MOTOR_TIME_CONSTANT_SEC = 0.045;
     private static final double AIR_DRAG_RATE_PER_SEC = 0.32;
-    private static final double PARTNER_SIM_TIP_TIME_SEC = 2.00;
+    private static final double PARTNER_SIM_TIP_TIME_SEC = 4.50;
     private static final double GRAVITY_M_PER_S2 = 9.80665;
     private static final double POSE_HANDOFF_EPS_M = 1.0e-6;
     private static final double SERVO_YAW_EPS_RAD = 1.0e-5;
