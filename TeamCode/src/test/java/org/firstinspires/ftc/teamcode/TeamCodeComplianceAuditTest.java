@@ -351,6 +351,99 @@ public class TeamCodeComplianceAuditTest {
                 allocatedBytes);
     }
 
+    @Test
+    public void verifyZeroCalibrationOpModeHotLoopHeapAllocationsViaThreadMxBean() throws Exception {
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        Gamepad gamepad = new Gamepad();
+        opMode.setGamepadForTest(gamepad);
+        opMode.setPinpointProbeForTest(new CalibrationOpMode.PinpointProbe() {
+            @Override
+            public void update() {
+            }
+
+            @Override
+            public int getEncoderX() {
+                return ZERO;
+            }
+
+            @Override
+            public int getEncoderY() {
+                return ZERO;
+            }
+
+            @Override
+            public double getUnwrappedHeadingRad() {
+                return ZERO_ALLOCATED_BYTES;
+            }
+
+            @Override
+            public void reset() {
+            }
+        });
+        opMode.setColorProbeForTest(new IntakeTransferSubsystem.ColorProximityProbe() {
+            @Override
+            public double readDistanceMm() {
+                return CAL_COLOR_DIST_MM;
+            }
+
+            @Override
+            public void readNormalizedRgbInto(float[] outRgb) {
+                outRgb[ZERO] = CAL_COLOR_YELLOW_R;
+                outRgb[ONE] = CAL_COLOR_YELLOW_G;
+                outRgb[TWO] = CAL_COLOR_YELLOW_B;
+            }
+        });
+        opMode.initialize();
+        opMode.startMatch();
+
+        CalibrationOpMode.InspectorPage[] pages = CalibrationOpMode.InspectorPage.values();
+        for (int p = ZERO; p < pages.length; p++) {
+            opMode.setActivePage(pages[p]);
+            if (pages[p] == CalibrationOpMode.InspectorPage.SERVOS_AND_MOTORS_POWER_INSPECTOR) {
+                opMode.setSelectedMotor(CalibrationOpMode.MotorTarget.DRIVE_STICK_LIVE);
+            }
+            for (int i = ZERO; i < CAL_WARMUP_TICKS_PER_PAGE; i++) {
+                opMode.tickLoop(CAL_HOT_LOOP_DT_SEC);
+            }
+        }
+
+        Class<?> mgmtFactoryClass = Class.forName("java.lang.management.ManagementFactory");
+        Object threadMx = mgmtFactoryClass.getMethod("getThreadMXBean").invoke(null);
+        Class<?> sunThreadMxClass = Class.forName("com.sun.management.ThreadMXBean");
+        assertTrue((Boolean) sunThreadMxClass.getMethod("isThreadAllocatedMemorySupported").invoke(threadMx));
+        if (!(Boolean) sunThreadMxClass.getMethod("isThreadAllocatedMemoryEnabled").invoke(threadMx)) {
+            sunThreadMxClass.getMethod("setThreadAllocatedMemoryEnabled", boolean.class)
+                    .invoke(threadMx, Boolean.TRUE);
+        }
+        Method getAllocBytes = sunThreadMxClass.getMethod("getThreadAllocatedBytes", long.class);
+        long tid = Thread.currentThread().getId();
+        Object[] tidArgs = new Object[] {Long.valueOf(tid)};
+        long calibrateA = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+        long calibrateB = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+        long invokeBoxingOverheadBytes = calibrateB - calibrateA;
+
+        long totalAllocatedBytes = ZERO_ALLOCATED_BYTES;
+        for (int p = ZERO; p < pages.length; p++) {
+            opMode.setActivePage(pages[p]);
+            if (pages[p] == CalibrationOpMode.InspectorPage.SERVOS_AND_MOTORS_POWER_INSPECTOR) {
+                opMode.setSelectedMotor(CalibrationOpMode.MotorTarget.DRIVE_STICK_LIVE);
+            }
+            long beforeBytes = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+            for (int i = ZERO; i < CAL_MEASURED_TICKS_PER_PAGE; i++) {
+                opMode.tickLoop(CAL_HOT_LOOP_DT_SEC);
+            }
+            long afterBytes = (Long) getAllocBytes.invoke(threadMx, tidArgs);
+            totalAllocatedBytes += (afterBytes - beforeBytes) - invokeBoxingOverheadBytes;
+        }
+        opMode.stopMatch();
+
+        assertEquals(
+                "Steady-state CalibrationOpMode.tickLoop + emitTelemetry allocated bytes across all 4 pages",
+                ZERO_ALLOCATED_BYTES,
+                totalAllocatedBytes);
+    }
+
     private static String extractMethodBody(String source, String methodSignaturePrefix) {
         int sigIdx = source.indexOf(methodSignaturePrefix);
         assertTrue("Missing method " + methodSignaturePrefix, sigIdx != NOT_FOUND);
