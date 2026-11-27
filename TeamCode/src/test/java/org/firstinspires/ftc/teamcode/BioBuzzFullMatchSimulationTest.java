@@ -1359,6 +1359,57 @@ public final class BioBuzzFullMatchSimulationTest {
             assertTrue(redSoloReport.projectiles.get(i).hitCellOpening);
         }
 
+        MatchSession.SessionData savedSession = MatchSession.loadFromFile(sessionFile);
+        assertTrue(savedSession.hasAutoEndPose());
+        assertEquals(FieldConfig.Alliance.RED, savedSession.resolveAlliance());
+        assertEquals(FieldConfig.POSE_NUMBER_GARDEN, savedSession.getPoseNumber());
+
+        SimulationRunReport teleOpReport = runTeleOpFullMatchContinuation(
+                savedSession,
+                redSoloReport.endBatteryVoltageV);
+
+        assertEquals(TWENTY_FOUR_INT, teleOpReport.finalScoredPollen);
+        assertEquals(THREE_INT, teleOpReport.finalHiveTipCount);
+        assertEquals(
+                FIVE_INT,
+                redSoloReport.finalHiveTipCount + teleOpReport.finalHiveTipCount);
+        assertEquals(FOUR_INT, teleOpReport.finalCellPollenCount);
+        assertEquals(TWENTY_FOUR_INT, teleOpReport.projectilesLaunched);
+        assertEquals(TWENTY_FOUR_INT, teleOpReport.projectilesHit);
+        assertTrue(teleOpReport.hiveTipped);
+        assertEquals(ZERO_LONG, teleOpReport.forbiddenIdleOrFullOrFeedPolls);
+        assertTrue(teleOpReport.minBatteryVoltageV < BATTERY_ASSERT_BELOW_EIGHT_POINT_TWO_V);
+        verifyConsoleTelemetryPackets(
+                teleOpReport.consoleTelemetry,
+                TELEOP_CONSOLE_TELEMETRY_PACKET_COUNT);
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.AUDIENCE,
+                    teleOpReport.projectiles.get(i).targetCell);
+            assertTrue(teleOpReport.projectiles.get(i).hitCellOpening);
+        }
+        for (int i = FOUR_INT; i < TWELVE_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.SCORING,
+                    teleOpReport.projectiles.get(i).targetCell);
+            assertTrue(teleOpReport.projectiles.get(i).hitCellOpening);
+        }
+        for (int i = TWELVE_INT; i < TWENTY_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.AUDIENCE,
+                    teleOpReport.projectiles.get(i).targetCell);
+            assertTrue(teleOpReport.projectiles.get(i).hitCellOpening);
+        }
+        for (int i = TWENTY_INT; i < TWENTY_FOUR_INT; i++) {
+            assertEquals(
+                    FieldConfig.HiveCell.SCORING,
+                    teleOpReport.projectiles.get(i).targetCell);
+            assertTrue(teleOpReport.projectiles.get(i).hitCellOpening);
+        }
+
+        int totalMatchPollenScored = redSoloReport.finalScoredPollen + teleOpReport.finalScoredPollen;
+        assertEquals(FORTY_INT, totalMatchPollenScored);
+
         File blueSoloSessionFile = tempFolder.newFile("blue_solo_pose.json");
         SimulationRunReport blueSoloReport = runAutonomousSimulation(
                 new BlueSoloAuto(),
@@ -1451,7 +1502,12 @@ public final class BioBuzzFullMatchSimulationTest {
                     bluePartnerReport.projectiles.get(i).targetCell);
         }
 
-
+        printSummaryReport(
+                redSoloReport,
+                blueSoloReport,
+                redPartnerReport,
+                bluePartnerReport,
+                teleOpReport);
     }
 
     private SimulationRunReport runAutonomousSimulation(
