@@ -444,6 +444,52 @@ public class TeamCodeComplianceAuditTest {
                 totalAllocatedBytes);
     }
 
+    @Test
+    public void verifyZeroMagicNumbersInTeamCodeMainAndStrictFtcLibBoundary() throws IOException {
+        List<File> teamCodeMainFiles = new ArrayList<>();
+        collectJavaFiles(resolveDirectory(TEAMCODE_MAIN_REL, LOCAL_MAIN_REL), teamCodeMainFiles);
+        assertTrue(teamCodeMainFiles.size() > ZERO);
+
+        for (int i = ZERO; i < teamCodeMainFiles.size(); i++) {
+            File file = teamCodeMainFiles.get(i);
+            String source = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String withoutStrings = STRING_OR_CHAR_LITERAL_PATTERN.matcher(source).replaceAll("\"\"");
+            String withoutConstants = STATIC_FINAL_DECL_PATTERN.matcher(withoutStrings).replaceAll(";");
+            Matcher m = BARE_NUMBER_PATTERN.matcher(withoutConstants);
+            assertFalse(
+                    "Inline magic number found in " + file.getPath()
+                            + (m.find() ? (" -> " + m.group()) : ""),
+                    BARE_NUMBER_PATTERN.matcher(withoutConstants).find());
+        }
+
+        List<File> ftcLibFiles = new ArrayList<>();
+        collectJavaFiles(resolveDirectory(FTCLIB_MAIN_REL, FTCLIB_LOCAL_MAIN_REL), ftcLibFiles);
+        assertTrue(ftcLibFiles.size() > ZERO);
+
+        for (int i = ZERO; i < ftcLibFiles.size(); i++) {
+            File file = ftcLibFiles.get(i);
+            String source = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            String lower = source.toLowerCase();
+            for (int k = ZERO; k < FORBIDDEN_FTCLIB_SEASON_TOKENS.length; k++) {
+                String token = FORBIDDEN_FTCLIB_SEASON_TOKENS[k];
+                assertFalse(
+                        file.getPath() + " must not contain BIOBUZZ token " + token,
+                        lower.contains(token));
+            }
+            String normalizedPath = file.getPath().replace('\\', SLASH_CHAR);
+            boolean inHardwarePkg = normalizedPath.contains(
+                    SLASH_CHAR + FTCLIB_HARDWARE_SEGMENT + SLASH_CHAR);
+            if (!inHardwarePkg) {
+                for (int k = ZERO; k < FORBIDDEN_FTCLIB_SDK_TOKENS.length; k++) {
+                    String sdkToken = FORBIDDEN_FTCLIB_SDK_TOKENS[k];
+                    assertFalse(
+                            file.getPath() + " must not import FTC SDK token " + sdkToken,
+                            source.contains(sdkToken));
+                }
+            }
+        }
+    }
+
     private static String extractMethodBody(String source, String methodSignaturePrefix) {
         int sigIdx = source.indexOf(methodSignaturePrefix);
         assertTrue("Missing method " + methodSignaturePrefix, sigIdx != NOT_FOUND);
