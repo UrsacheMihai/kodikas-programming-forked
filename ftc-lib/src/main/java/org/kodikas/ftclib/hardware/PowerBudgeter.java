@@ -58,6 +58,33 @@ public final class PowerBudgeter {
     /** Minimum auxiliary power scale during load shedding. */
     public static final double AUXILIARY_SHED_SCALE = 0.0;
 
+    /** Minimum bounded drivetrain voltage normalization scale above {@link #VOLTAGE_CLAMP_THRESHOLD}. */
+    public static final double DRIVETRAIN_VOLTAGE_NORM_MIN = 0.85;
+
+    /** Maximum bounded drivetrain voltage normalization scale above {@link #VOLTAGE_CLAMP_THRESHOLD}. */
+    public static final double DRIVETRAIN_VOLTAGE_NORM_MAX = 1.15;
+
+    /** Default maximum reverse-plugging power slew rate (1/s) under nominal battery voltage. */
+    public static final double DEFAULT_REVERSE_PLUG_SLEW_PER_SEC = 18.0;
+
+    /** Reduced maximum reverse-plugging power slew rate (1/s) when V_batt &lt; {@link #VOLTAGE_CLAMP_THRESHOLD}. */
+    public static final double DROOP_REVERSE_PLUG_SLEW_PER_SEC = 8.0;
+
+    /** Maximum safe transient armature plugging current (amps) per drivetrain motor. */
+    public static final double MAX_SAFE_PLUGGING_CURRENT_AMPS = 6.5;
+
+    /** Nominal drivetrain motor armature winding resistance (ohms). */
+    public static final double DRIVE_MOTOR_ARMATURE_RESISTANCE_OHMS = 1.30;
+
+    /** Drivetrain motor back-EMF constant referenced to wheel axle angular velocity (V*s/rad). */
+    public static final double DRIVE_MOTOR_BACK_EMF_V_SEC_PER_RAD = 0.263;
+
+    /** Nominal drivetrain wheel radius (meters). */
+    public static final double DRIVE_WHEEL_RADIUS_METERS = 0.048;
+
+    /** Minimum reverse-plugging power cap preserved at high wheel speeds. */
+    public static final double MIN_REVERSE_PLUG_POWER_CAP = 0.15;
+
     private double voltageClampThreshold = VOLTAGE_CLAMP_THRESHOLD;
     private double loadShedThreshold = LOAD_SHED_THRESHOLD;
     private double recoveryVoltage = RECOVERY_VOLTAGE;
@@ -68,6 +95,7 @@ public final class PowerBudgeter {
     private double auxiliaryScale = 1.0;
     private boolean loadShedActive = false;
     private boolean externalServoPowerInjector = true;
+    private boolean drivetrainVoltageNormalizationEnabled = false;
 
     /** Constructs a power budgeter initialized at nominal 12.0 V. */
     public PowerBudgeter() {
@@ -178,7 +206,8 @@ public final class PowerBudgeter {
     }
 
     /**
-     * Computes the voltage-scaled and slew-rate-limited motor power for the given priority tier.
+     * Computes the voltage-scaled and slew-rate-limited motor power for the given priority tier
+     * (assuming zero measured wheel speed for reverse-plugging back-EMF estimation).
      *
      * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
      *
@@ -195,14 +224,49 @@ public final class PowerBudgeter {
             double previousAppliedPower,
             double dtSeconds,
             double nominalMaxSlewPerSec) {
+        return computeBudgetedPower(
+                tier,
+                requestedPower,
+                previousAppliedPower,
+                0.0,
+                dtSeconds,
+                nominalMaxSlewPerSec);
+    }
 
-        double clampedReq = MathUtil.clamp(requestedPower, -1.0, 1.0);
+    /**
+     * Computes the voltage-scaled motor power for the given priority tier using the Asymmetric
+     * Current-Safe Slew Law when slew limiting or battery droop clamping is active.
+     *
+     * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
+     *
+     * @param tier                    motor priority tier
+     * @param requestedPower          target normalized power in {@code [-1.0, 1.0]}
+     * @param previousAppliedPower    power applied on the previous tick
+     * @param measuredWheelSpeedMPerS measured linear wheel speed in m/s (signed with motor positive direction)
+     * @param dtSeconds               loop delta time in seconds
+     * @param nominalMaxSlewPerSec    configured maximum acceleration slew rate (1/s), or {@code <= 0} for unlimited acceleration slew when \(V_{\text{batt}} \ge 10.6\text{ V}\)
+     * @return budgeted normalized motor power in {@code [-1.0, 1.0]}
+     */
+    public double computeBudgetedPower(
+            PriorityTier tier,
+            double requestedPower,
+            double previousAppliedPower,
+            double measuredWheelSpeedMPerS,
+            double dtSeconds,
+            double nominalMaxSlewPerSec) {
+
+        double clampedReq = Double.isFinite(requestedPower)
+                ? MathUtil.clamp(requestedPower, -1.0, 1.0)
+                : 0.0;
         double scaledTarget;
 
         if (tier == PriorityTier.CRITICAL_BALLISTICS) {
             scaledTarget = MathUtil.clamp(clampedReq * voltageCompensationScale, -1.0, 1.0);
         } else if (tier == PriorityTier.DRIVETRAIN) {
-            scaledTarget = MathUtil.clamp(clampedReq * drivetrainScale, -1.0, 1.0);
+            double driveScale = drivetrainVoltageNormalizationEnabled
+                    ? getDrivetrainNormalizedScale()
+                    : drivetrainScale;
+            scaledTarget = MathUtil.clamp(clampedReq * driveScale, -1.0, 1.0);
         } else {
             scaledTarget = MathUtil.clamp(clampedReq * auxiliaryScale, -1.0, 1.0);
         }
@@ -212,22 +276,125 @@ public final class PowerBudgeter {
             return 0.0;
         }
 
-        double effectiveSlewRate = nominalMaxSlewPerSec;
+        boolean slewLimitingActive = nominalMaxSlewPerSec > 0.0
+                || (tier != PriorityTier.CRITICAL_BALLISTICS && currentBatteryVoltage < voltageClampThreshold);
+        if (!slewLimitingActive) {
+            return scaledTarget;
+        }
+
+        double effectiveAccelSlew = nominalMaxSlewPerSec;
         if (tier != PriorityTier.CRITICAL_BALLISTICS && currentBatteryVoltage < voltageClampThreshold) {
-            effectiveSlewRate = (effectiveSlewRate > 0.0)
-                    ? Math.min(effectiveSlewRate, DROOP_MAX_SLEW_PER_SEC)
+            effectiveAccelSlew = (nominalMaxSlewPerSec > 0.0)
+                    ? Math.min(nominalMaxSlewPerSec, DROOP_MAX_SLEW_PER_SEC)
                     : DROOP_MAX_SLEW_PER_SEC;
         }
 
-        if (effectiveSlewRate > 0.0 && dtSeconds > 0.0) {
-            double maxStep = effectiveSlewRate * dtSeconds;
-            double delta = scaledTarget - previousAppliedPower;
-            if (Math.abs(delta) > maxStep) {
-                scaledTarget = previousAppliedPower + Math.copySign(maxStep, delta);
-            }
+        return applyAsymmetricCurrentSafeSlew(
+                scaledTarget,
+                previousAppliedPower,
+                measuredWheelSpeedMPerS,
+                dtSeconds,
+                effectiveAccelSlew);
+    }
+
+    /**
+     * Computes voltage-normalized and current-safe slew-limited drivetrain motor power using the
+     * bounded normalization scale {@link #getDrivetrainNormalizedScale()} and the Asymmetric
+     * Current-Safe Slew Law.
+     *
+     * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
+     *
+     * @param requestedPower          target normalized power in {@code [-1.0, 1.0]}
+     * @param prevAppliedPower        power applied on the previous tick
+     * @param measuredWheelSpeedMPerS measured linear wheel speed in m/s (signed with motor positive direction)
+     * @param dtSeconds               loop delta time in seconds
+     * @param accelSlewPerSec         maximum forward/current-increasing acceleration slew rate (1/s), or {@code <= 0} for unlimited acceleration slew above {@link #VOLTAGE_CLAMP_THRESHOLD}
+     * @return budgeted normalized drivetrain motor power in {@code [-1.0, 1.0]}
+     */
+    public double computeDrivetrainPower(
+            double requestedPower,
+            double prevAppliedPower,
+            double measuredWheelSpeedMPerS,
+            double dtSeconds,
+            double accelSlewPerSec) {
+        double uReq = Double.isFinite(requestedPower)
+                ? MathUtil.clamp(requestedPower, -1.0, 1.0)
+                : 0.0;
+        double uTarget = MathUtil.clamp(uReq * getDrivetrainNormalizedScale(), -1.0, 1.0);
+        double effectiveAccelSlew = accelSlewPerSec;
+        if (currentBatteryVoltage < voltageClampThreshold) {
+            effectiveAccelSlew = (accelSlewPerSec > 0.0)
+                    ? Math.min(accelSlewPerSec, DROOP_MAX_SLEW_PER_SEC)
+                    : DROOP_MAX_SLEW_PER_SEC;
+        }
+        return applyAsymmetricCurrentSafeSlew(
+                uTarget,
+                prevAppliedPower,
+                measuredWheelSpeedMPerS,
+                dtSeconds,
+                effectiveAccelSlew);
+    }
+
+    private double applyAsymmetricCurrentSafeSlew(
+            double uTarget,
+            double prevAppliedPower,
+            double measuredWheelSpeedMPerS,
+            double dtSeconds,
+            double effectiveAccelSlew) {
+        if (Math.abs(uTarget) < 1.0e-6) {
+            return 0.0;
+        }
+        if (!Double.isFinite(dtSeconds) || dtSeconds <= 0.0) {
+            return MathUtil.clamp(uTarget, -1.0, 1.0);
         }
 
-        return MathUtil.clamp(scaledTarget, -1.0, 1.0);
+        double safePrev = Double.isFinite(prevAppliedPower)
+                ? MathUtil.clamp(prevAppliedPower, -1.0, 1.0)
+                : 0.0;
+        boolean strictOppositeSign = (uTarget > 0.0 && safePrev < 0.0)
+                || (uTarget < 0.0 && safePrev > 0.0);
+        double safeWheelVel = Double.isFinite(measuredWheelSpeedMPerS) ? measuredWheelSpeedMPerS : 0.0;
+        boolean wheelOpposesTarget = (uTarget > 0.0 && safeWheelVel < -1.0e-3)
+                || (uTarget < 0.0 && safeWheelVel > 1.0e-3);
+
+        // Case 2: Sign reversal / active reverse plugging (including braking ramp-down while wheel opposes target)
+        if (strictOppositeSign || wheelOpposesTarget) {
+            double omegaWheel = Math.abs(safeWheelVel) / DRIVE_WHEEL_RADIUS_METERS;
+            double maxPlugU = Math.max(
+                    MIN_REVERSE_PLUG_POWER_CAP,
+                    (MAX_SAFE_PLUGGING_CURRENT_AMPS * DRIVE_MOTOR_ARMATURE_RESISTANCE_OHMS
+                            - DRIVE_MOTOR_BACK_EMF_V_SEC_PER_RAD * omegaWheel)
+                            / Math.max(currentBatteryVoltage, MIN_COMPENSATION_VOLTAGE));
+            double cappedRevTarget = MathUtil.clamp(uTarget, -maxPlugU, maxPlugU);
+            double revSlew = (currentBatteryVoltage < voltageClampThreshold)
+                    ? DROOP_REVERSE_PLUG_SLEW_PER_SEC
+                    : DEFAULT_REVERSE_PLUG_SLEW_PER_SEC;
+            double maxStep = revSlew * dtSeconds;
+            double baseline = strictOppositeSign ? 0.0 : safePrev;
+            if (!strictOppositeSign && Math.abs(cappedRevTarget) <= Math.abs(baseline)) {
+                return cappedRevTarget;
+            }
+            double delta = cappedRevTarget - baseline;
+            if (Math.abs(delta) > maxStep) {
+                return MathUtil.clamp(baseline + Math.copySign(maxStep, delta), -1.0, 1.0);
+            }
+            return cappedRevTarget;
+        }
+
+        // Case 1: Braking ramp-down with aligned wheel motion (zero slew delay)
+        if (Math.abs(uTarget) <= Math.abs(safePrev)) {
+            return uTarget;
+        }
+
+        // Case 3: Current-increasing acceleration
+        if (effectiveAccelSlew > 0.0) {
+            double maxStep = effectiveAccelSlew * dtSeconds;
+            double delta = uTarget - safePrev;
+            if (Math.abs(delta) > maxStep) {
+                return MathUtil.clamp(safePrev + Math.copySign(maxStep, delta), -1.0, 1.0);
+            }
+        }
+        return MathUtil.clamp(uTarget, -1.0, 1.0);
     }
 
     /**
@@ -251,6 +418,38 @@ public final class PowerBudgeter {
 
     public double getVoltageCompensationScale() {
         return voltageCompensationScale;
+    }
+
+    /**
+     * Returns the bounded drivetrain voltage normalization scale above {@link #VOLTAGE_CLAMP_THRESHOLD}
+     * ({@code clamp(12.0 / V_batt, 0.85, 1.15)}), falling back to {@link #getDrivetrainScale()}
+     * during brownout droop or load shedding.
+     *
+     * @return normalized drivetrain scale factor
+     */
+    public double getDrivetrainNormalizedScale() {
+        if (loadShedActive || currentBatteryVoltage < voltageClampThreshold) {
+            return drivetrainScale;
+        }
+        return MathUtil.clamp(
+                NOMINAL_VOLTAGE / currentBatteryVoltage,
+                DRIVETRAIN_VOLTAGE_NORM_MIN,
+                DRIVETRAIN_VOLTAGE_NORM_MAX);
+    }
+
+    /**
+     * Enables or disables bounded drivetrain voltage normalization inside
+     * {@link #computeBudgetedPower(PriorityTier, double, double, double, double, double)}.
+     * Disabled by default for backwards compatibility.
+     *
+     * @param enabled {@code true} to apply {@link #getDrivetrainNormalizedScale()} for {@link PriorityTier#DRIVETRAIN}
+     */
+    public void setDrivetrainVoltageNormalizationEnabled(boolean enabled) {
+        this.drivetrainVoltageNormalizationEnabled = enabled;
+    }
+
+    public boolean isDrivetrainVoltageNormalizationEnabled() {
+        return drivetrainVoltageNormalizationEnabled;
     }
 
     public double getDrivetrainScale() {

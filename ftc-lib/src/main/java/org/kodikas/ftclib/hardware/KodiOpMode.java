@@ -126,7 +126,7 @@ public abstract class KodiOpMode extends LinearOpMode {
 
     /**
      * Executes one pre-start initialization loop iteration using {@link System#nanoTime()} wall-clock
-     * telemetry gating, initializing first if needed.
+     * delta timing and telemetry gating, initializing first if needed.
      */
     public final void stepInitLoopWallClock() {
         if (!engine.isInitialized()) {
@@ -135,7 +135,7 @@ public abstract class KodiOpMode extends LinearOpMode {
         if (telemetryCompact != null) {
             telemetryCompact.useWallClock();
         }
-        engine.tickInitLoop();
+        engine.stepInitLoopWallClock();
     }
 
     /**
@@ -150,6 +150,22 @@ public abstract class KodiOpMode extends LinearOpMode {
                     org.kodikas.ftclib.command.KodiOpMode.DEFAULT_NOMINAL_DT_SECONDS);
         }
         engine.tickInitLoop();
+    }
+
+    /**
+     * Executes one pre-start initialization loop iteration using an explicit delta time in seconds,
+     * initializing first if needed.
+     *
+     * @param dtSeconds elapsed time since previous initialization iteration in seconds
+     */
+    public final void tickInitLoop(double dtSeconds) {
+        if (!engine.isInitialized()) {
+            initialize();
+        }
+        if (telemetryCompact != null) {
+            telemetryCompact.advanceClockSeconds(dtSeconds);
+        }
+        engine.tickInitLoop(dtSeconds);
     }
 
     /**
@@ -218,6 +234,15 @@ public abstract class KodiOpMode extends LinearOpMode {
      */
     public final double getLastDtSeconds() {
         return engine.getLastDtSeconds();
+    }
+
+    /**
+     * Returns the most recent clamped pre-start initialization loop delta time in seconds.
+     *
+     * @return last init loop {@code dtSeconds}
+     */
+    public final double getLastInitDtSeconds() {
+        return engine.getLastInitDtSeconds();
     }
 
     /**

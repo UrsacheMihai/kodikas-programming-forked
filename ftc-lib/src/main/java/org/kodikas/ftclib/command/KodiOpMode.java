@@ -32,7 +32,9 @@ public abstract class KodiOpMode {
     protected final KodiScheduler scheduler = new KodiScheduler();
 
     private long lastLoopTimestampNs = 0L;
+    private long lastInitTimestampNs = 0L;
     private double lastDtSeconds = DEFAULT_NOMINAL_DT_SECONDS;
+    private double lastInitDtSeconds = DEFAULT_NOMINAL_DT_SECONDS;
     private double smoothedLoopHz = 125.0;
     private long loopCount = 0L;
     private boolean initialized = false;
@@ -79,7 +81,9 @@ public abstract class KodiOpMode {
     public final void initialize() {
         scheduler.reset();
         loopCount = 0L;
+        lastInitTimestampNs = 0L;
         lastDtSeconds = DEFAULT_NOMINAL_DT_SECONDS;
+        lastInitDtSeconds = DEFAULT_NOMINAL_DT_SECONDS;
         smoothedLoopHz = 1.0 / DEFAULT_NOMINAL_DT_SECONDS;
         onInit();
         lastLoopTimestampNs = System.nanoTime();
@@ -88,14 +92,46 @@ public abstract class KodiOpMode {
     }
 
     /**
-     * Executes one iteration of the pre-start initialization loop.
+     * Executes one iteration of the pre-start initialization loop using the default nominal
+     * timestep {@link #DEFAULT_NOMINAL_DT_SECONDS}.
      */
     public final void tickInitLoop() {
+        tickInitLoop(DEFAULT_NOMINAL_DT_SECONDS);
+    }
+
+    /**
+     * Executes one iteration of the pre-start initialization loop using an explicit delta time
+     * in seconds, clamped to {@code [MIN_DT_SECONDS, MAX_DT_SECONDS]}.
+     *
+     * @param dtSeconds elapsed time since previous initialization iteration in seconds
+     */
+    public final void tickInitLoop(double dtSeconds) {
         if (!initialized) {
             initialize();
         }
+        lastInitDtSeconds = MathUtil.clamp(dtSeconds, MIN_DT_SECONDS, MAX_DT_SECONDS);
         onInitLoop();
         lastLoopTimestampNs = System.nanoTime();
+    }
+
+    /**
+     * Measures elapsed wall-clock time via {@link System#nanoTime()}, clamps {@code dtSeconds} to
+     * {@code [MIN_DT_SECONDS, MAX_DT_SECONDS]}, and runs one pre-start initialization iteration.
+     *
+     * @return clamped initialization loop delta time in seconds
+     */
+    public final double stepInitLoopWallClock() {
+        if (!initialized) {
+            initialize();
+        }
+        long nowNs = System.nanoTime();
+        double rawDt = (lastInitTimestampNs == 0L)
+                ? DEFAULT_NOMINAL_DT_SECONDS
+                : (nowNs - lastInitTimestampNs) * NANOS_TO_SECONDS;
+        lastInitTimestampNs = nowNs;
+        double clampedDt = MathUtil.clamp(rawDt, MIN_DT_SECONDS, MAX_DT_SECONDS);
+        tickInitLoop(clampedDt);
+        return clampedDt;
     }
 
     /**
@@ -186,6 +222,15 @@ public abstract class KodiOpMode {
 
     public final double getLastDtSeconds() {
         return lastDtSeconds;
+    }
+
+    /**
+     * Returns the most recent clamped pre-start initialization loop delta time in seconds.
+     *
+     * @return last init loop {@code dtSeconds}
+     */
+    public final double getLastInitDtSeconds() {
+        return lastInitDtSeconds;
     }
 
     public final double getSmoothedLoopHz() {
