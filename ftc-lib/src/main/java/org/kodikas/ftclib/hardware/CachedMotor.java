@@ -13,8 +13,8 @@ import org.kodikas.ftclib.math.MathUtil;
  * changes by less than {@link #WRITE_DEADBAND} ({@code 0.002}), while always flushing exact
  * {@code 0.0} stop commands and sign changes immediately.</p>
  *
- * <p>Allocation guarantee: {@code 0 bytes/tick} inside {@link #setTargetPower(double)} and
- * {@link #flush(double)}.</p>
+ * <p>Allocation guarantee: {@code 0 bytes/tick} inside {@link #setTargetPower(double)},
+ * {@link #setMeasuredWheelSpeedMPerS(double)}, and {@link #flush(double)}.</p>
  */
 public final class CachedMotor {
 
@@ -27,6 +27,7 @@ public final class CachedMotor {
 
     private double maxSlewRatePerSec;
     private double targetPower = 0.0;
+    private double measuredWheelSpeedMPerS = 0.0;
     private double lastAppliedPower = 0.0;
     private double lastWrittenPower = Double.NaN;
     private long hardwareWriteCount = 0L;
@@ -109,6 +110,22 @@ public final class CachedMotor {
     }
 
     /**
+     * Updates the latest measured linear wheel speed in meters per second (signed with motor positive
+     * direction) for reverse-plugging back-EMF current limiting in {@link PowerBudgeter}.
+     *
+     * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
+     *
+     * @param wheelSpeedMPerS measured linear wheel speed in m/s (non-finite inputs are treated as {@code 0.0})
+     */
+    public void setMeasuredWheelSpeedMPerS(double wheelSpeedMPerS) {
+        this.measuredWheelSpeedMPerS = Double.isFinite(wheelSpeedMPerS) ? wheelSpeedMPerS : 0.0;
+    }
+
+    public double getMeasuredWheelSpeedMPerS() {
+        return measuredWheelSpeedMPerS;
+    }
+
+    /**
      * Applies {@link PowerBudgeter} tier voltage scaling and slew-rate limiting, then writes to
      * hardware if and only if the change from {@link #getLastWrittenPower()} exceeds {@code 0.002}
      * (or transitions to exact {@code 0.0}).
@@ -139,6 +156,7 @@ public final class CachedMotor {
                     priorityTier,
                     targetPower,
                     lastAppliedPower,
+                    measuredWheelSpeedMPerS,
                     dtSeconds,
                     maxSlewRatePerSec);
         } else {

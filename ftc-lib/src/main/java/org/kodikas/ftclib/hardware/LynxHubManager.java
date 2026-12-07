@@ -30,8 +30,11 @@ public final class LynxHubManager {
     /** Nominal full battery voltage in volts used before the first hardware read. */
     public static final double DEFAULT_NOMINAL_VOLTAGE = 12.0;
 
-    /** Default monotonic battery voltage ADC poll interval in nanoseconds (100 ms = 10 Hz). */
-    public static final long DEFAULT_VOLTAGE_POLL_INTERVAL_NS = 100_000_000L;
+    /** Default monotonic battery voltage ADC poll interval in nanoseconds (20 ms = 50 Hz). */
+    public static final long DEFAULT_VOLTAGE_POLL_INTERVAL_NS = 20_000_000L;
+
+    /** Default exponential moving average (EMA) time constant in seconds for battery voltage smoothing. */
+    public static final double DEFAULT_VOLTAGE_EMA_TAU_SEC = 0.04;
 
     private static final int MAX_HUBS = 4;
 
@@ -49,6 +52,9 @@ public final class LynxHubManager {
     private boolean hasExternalServoPowerInjector = true;
 
     private double latestBatteryVoltage = DEFAULT_NOMINAL_VOLTAGE;
+    private double latestRawBatteryVoltage = DEFAULT_NOMINAL_VOLTAGE;
+    private double voltageEmaTauSec = DEFAULT_VOLTAGE_EMA_TAU_SEC;
+    private boolean voltageFilterSeeded = false;
     private long voltagePollIntervalNs = DEFAULT_VOLTAGE_POLL_INTERVAL_NS;
     private long lastVoltagePollNs = 0L;
     private long controlHubClearCount = 0L;
@@ -142,11 +148,15 @@ public final class LynxHubManager {
 
         if (preferredControlHubSensor != null && Double.isFinite(preferredControlHubVoltage)) {
             primaryVoltageSensor = preferredControlHubSensor;
+            latestRawBatteryVoltage = preferredControlHubVoltage;
             latestBatteryVoltage = preferredControlHubVoltage;
+            voltageFilterSeeded = true;
             lastVoltagePollNs = System.nanoTime();
         } else if (fallbackPositiveSensor != null) {
             primaryVoltageSensor = fallbackPositiveSensor;
+            latestRawBatteryVoltage = fallbackPositiveVoltage;
             latestBatteryVoltage = fallbackPositiveVoltage;
+            voltageFilterSeeded = true;
             lastVoltagePollNs = System.nanoTime();
         } else if (preferredControlHubSensor != null) {
             primaryVoltageSensor = preferredControlHubSensor;
@@ -175,8 +185,8 @@ public final class LynxHubManager {
 
     /**
      * Stage-1 scheduler callback: clears the Control Hub bulk cache every tick, polls battery
-     * voltage \(V_{\text{batt}}\) at a throttled {@code 10 Hz} ({@code 100 ms}) rate, and clears
-     * the RS-485 Expansion Hub cache only if {@link #markExpansionReadNeeded()} was requested.
+     * voltage \(V_{\text{batt}}\) at a throttled {@code 50 Hz} ({@code 20 ms}) rate with EMA filtering,
+     * and clears the RS-485 Expansion Hub cache only if {@link #markExpansionReadNeeded()} was requested.
      *
      * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
      */
@@ -201,24 +211,37 @@ public final class LynxHubManager {
         if (primaryVoltageSensor != null) {
             long nowNs = System.nanoTime();
             if (lastVoltagePollNs == 0L || (nowNs - lastVoltagePollNs) >= voltagePollIntervalNs) {
+                double dtSec = (lastVoltagePollNs == 0L)
+                        ? 0.0
+                        : Math.max(0.0, (nowNs - lastVoltagePollNs) * 1.0e-9);
                 lastVoltagePollNs = nowNs;
                 double v = primaryVoltageSensor.getVoltage();
                 if (Double.isFinite(v) && v > 0.0) {
-                    latestBatteryVoltage = v;
+                    latestRawBatteryVoltage = v;
+                    if (!voltageFilterSeeded || voltageEmaTauSec <= 1.0e-6 || dtSec <= 0.0) {
+                        latestBatteryVoltage = v;
+                        voltageFilterSeeded = true;
+                    } else {
+                        double alpha = 1.0 - Math.exp(-dtSec / voltageEmaTauSec);
+                        latestBatteryVoltage += alpha * (v - latestBatteryVoltage);
+                    }
                 }
             }
         }
     }
 
     /**
-     * Forces an immediate battery voltage read on the next or current call, bypassing the 100 ms poll throttle.
+     * Forces an immediate battery voltage read on the next or current call, bypassing the poll throttle
+     * and re-seeding the voltage EMA filter.
      */
     public void forceVoltageRead() {
         lastVoltagePollNs = 0L;
         if (primaryVoltageSensor != null) {
             double v = primaryVoltageSensor.getVoltage();
             if (Double.isFinite(v) && v > 0.0) {
+                latestRawBatteryVoltage = v;
                 latestBatteryVoltage = v;
+                voltageFilterSeeded = true;
                 lastVoltagePollNs = System.nanoTime();
             }
         }
@@ -250,14 +273,64 @@ public final class LynxHubManager {
     }
 
     /**
-     * Injects a simulated battery voltage reading (used in pure-JVM tests).
+     * Injects a deterministic simulated battery voltage reading immediately (used in pure-JVM tests),
+     * seeding the EMA filter directly to {@code simulatedVoltageVolts}.
      *
      * @param simulatedVoltageVolts battery voltage in volts
      */
     public void setSimulatedBatteryVoltage(double simulatedVoltageVolts) {
         if (Double.isFinite(simulatedVoltageVolts) && simulatedVoltageVolts > 0.0) {
+            this.latestRawBatteryVoltage = simulatedVoltageVolts;
             this.latestBatteryVoltage = simulatedVoltageVolts;
+            this.voltageFilterSeeded = true;
         }
+    }
+
+    /**
+     * Steps the battery voltage EMA filter using a simulated raw ADC voltage sample and timestep
+     * (used in pure-JVM tests). Applies {@code alpha = 1 - exp(-dtSeconds / tau)}, seeding immediately
+     * on the first valid sample or when {@code dtSeconds <= 0} or {@code tau <= 1e-6}.
+     *
+     * <p>Allocation guarantee: {@code 0 bytes/tick}.</p>
+     *
+     * @param rawVoltageVolts raw simulated battery voltage in volts
+     * @param dtSeconds       elapsed step time in seconds
+     */
+    public void stepSimulatedBatteryVoltage(double rawVoltageVolts, double dtSeconds) {
+        if (!Double.isFinite(rawVoltageVolts) || rawVoltageVolts <= 0.0) {
+            return;
+        }
+        this.latestRawBatteryVoltage = rawVoltageVolts;
+        if (!voltageFilterSeeded
+                || voltageEmaTauSec <= 1.0e-6
+                || !Double.isFinite(dtSeconds)
+                || dtSeconds <= 0.0) {
+            this.latestBatteryVoltage = rawVoltageVolts;
+            this.voltageFilterSeeded = true;
+        } else {
+            double alpha = 1.0 - Math.exp(-dtSeconds / voltageEmaTauSec);
+            this.latestBatteryVoltage += alpha * (rawVoltageVolts - this.latestBatteryVoltage);
+        }
+    }
+
+    /**
+     * Sets the exponential moving average (EMA) time constant in seconds for battery voltage smoothing.
+     * Values {@code <= 1e-6} disable smoothing so raw reads pass through unattenuated.
+     *
+     * @param tauSec EMA time constant in seconds ({@code >= 0})
+     */
+    public void setVoltageEmaTauSec(double tauSec) {
+        if (Double.isFinite(tauSec)) {
+            this.voltageEmaTauSec = Math.max(0.0, tauSec);
+        }
+    }
+
+    public double getVoltageEmaTauSec() {
+        return voltageEmaTauSec;
+    }
+
+    public double getLatestRawBatteryVoltage() {
+        return latestRawBatteryVoltage;
     }
 
     public double getLatestBatteryVoltage() {
