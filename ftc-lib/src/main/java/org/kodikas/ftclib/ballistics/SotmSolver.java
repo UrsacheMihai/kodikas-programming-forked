@@ -67,6 +67,12 @@ public final class SotmSolver {
     /** Recommended EMA smoothing factor alpha in (0, 1] for 250 Hz chassis velocity filtering. */
     public static final double DEFAULT_FILTER_ALPHA = 0.22;
 
+    /** Default time-invariant velocity EMA filter time constant in seconds (16 ms). */
+    public static final double DEFAULT_VELOCITY_FILTER_TAU_SEC = 0.016;
+
+    /** Default loop timestep in seconds assumed by legacy {@code solve(...)} overloads without explicit {@code dtSeconds}. */
+    public static final double DEFAULT_SOLVE_DT_SEC = 0.008;
+
     /** Recommended post-EMA stationary linear velocity deadband in m/s. */
     public static final double DEFAULT_STATIONARY_VEL_DEADBAND_M_PER_S = 0.03;
 
@@ -78,6 +84,9 @@ public final class SotmSolver {
 
     /** Maximum allowed velocity EMA smoothing factor alpha (1.0 = unsmoothed passthrough). */
     private static final double MAX_FILTER_ALPHA = 1.0;
+
+    /** Angular reversal deadband in radians before flipping gear backlash compensation sign. */
+    private static final double BACKLASH_HYSTERESIS_RAD = Math.toRadians(0.15);
 
     /** Default turret servo transit phase lag in seconds (35 ms). */
     public static final double DEFAULT_SERVO_PHASE_LAG_SEC = 0.035;
@@ -118,12 +127,20 @@ public final class SotmSolver {
     private double dragVelocityInheritance = 1.0;
 
     private double velocityFilterAlpha = MAX_FILTER_ALPHA;
+    private double velocityFilterTimeConstantSec = DEFAULT_VELOCITY_FILTER_TAU_SEC;
+    private boolean useTimeConstantFilter = false;
     private double stationaryVelDeadbandMPerS = 0.0;
     private double stationaryOmegaDeadbandRadPerSec = 0.0;
     private boolean filterInitialized = false;
     private double filteredFieldVx = 0.0;
     private double filteredFieldVy = 0.0;
     private double filteredOmega = 0.0;
+
+    private double feederLatencySec = 0.0;
+    private double backlashHalfAngleRad = 0.0;
+    private double backlashAnchorYawRad = 0.0;
+    private double lastTurretDirectionSign = 0.0;
+    private boolean turretDirectionInitialized = false;
 
     private boolean readyLatched;
     private boolean blindSpotLatched;
@@ -171,12 +188,19 @@ public final class SotmSolver {
         this.maxAssistOmegaRadPerSec = DEFAULT_MAX_ASSIST_OMEGA_RAD_PER_SEC;
         this.centerPwm = DEFAULT_CENTER_PWM;
         this.velocityFilterAlpha = MAX_FILTER_ALPHA;
+        this.velocityFilterTimeConstantSec = DEFAULT_VELOCITY_FILTER_TAU_SEC;
+        this.useTimeConstantFilter = false;
         this.stationaryVelDeadbandMPerS = 0.0;
         this.stationaryOmegaDeadbandRadPerSec = 0.0;
         this.filterInitialized = false;
         this.filteredFieldVx = 0.0;
         this.filteredFieldVy = 0.0;
         this.filteredOmega = 0.0;
+        this.feederLatencySec = 0.0;
+        this.backlashHalfAngleRad = 0.0;
+        this.backlashAnchorYawRad = 0.0;
+        this.lastTurretDirectionSign = 0.0;
+        this.turretDirectionInitialized = false;
         this.readyLatched = false;
         this.blindSpotLatched = false;
     }
@@ -220,6 +244,49 @@ public final class SotmSolver {
                 frontExtensionDeployed,
                 shootRequested,
                 Double.NaN,
+                DEFAULT_SOLVE_DT_SEC,
+                outSolution);
+    }
+
+    /**
+     * Solves the complete Shoot-on-the-Move ballistic solution in-place with explicit loop timestep
+     * {@code dtSeconds} for time-invariant velocity EMA filtering.
+     *
+     * @param robotPose              current robot pose in field NWU coordinates
+     * @param fieldVelocity          current robot velocity in field NWU coordinates (vx, vy, omega)
+     * @param targetFieldPos         fixed goal coordinates in field NWU coordinates
+     * @param dtSeconds              loop timestep in seconds
+     * @param gamePieceCount         current number of game pieces held
+     * @param intakeActive           true if intake is actively running
+     * @param frontExtensionDeployed true if the front intake mechanism is deployed
+     * @param shootRequested         true if the driver/auton is actively requesting a shot
+     * @param outSolution            pre-allocated output structure populated in-place
+     */
+    public void solve(
+            Pose2d robotPose,
+            ChassisSpeeds fieldVelocity,
+            Vec2d targetFieldPos,
+            double dtSeconds,
+            int gamePieceCount,
+            boolean intakeActive,
+            boolean frontExtensionDeployed,
+            boolean shootRequested,
+            ShotSolution outSolution) {
+        solvePrimitives(
+                robotPose.x,
+                robotPose.y,
+                robotPose.heading,
+                fieldVelocity.vx,
+                fieldVelocity.vy,
+                fieldVelocity.omega,
+                targetFieldPos.x,
+                targetFieldPos.y,
+                gamePieceCount,
+                intakeActive,
+                frontExtensionDeployed,
+                shootRequested,
+                Double.NaN,
+                dtSeconds,
                 outSolution);
     }
 
@@ -261,26 +328,57 @@ public final class SotmSolver {
                 frontExtensionDeployed,
                 shootRequested,
                 measuredTurretYawRad,
+                DEFAULT_SOLVE_DT_SEC,
                 outSolution);
     }
 
     /**
-     * Primitive zero-allocation 4-step fixed-point contraction solver.
+     * Solves the complete Shoot-on-the-Move ballistic solution in-place using an explicit
+     * measured/estimated relative turret azimuth and explicit loop timestep {@code dtSeconds}.
      *
-     * @param robotX                 robot X position in field NWU meters
-     * @param robotY                 robot Y position in field NWU meters
-     * @param robotHeadingRad        robot heading in field NWU radians (+CCW)
-     * @param fieldVx                robot field-frame X velocity in m/s
-     * @param fieldVy                robot field-frame Y velocity in m/s
-     * @param omegaRadPerSec         robot yaw angular rate in rad/s (+CCW)
-     * @param targetX                goal X position in field NWU meters
-     * @param targetY                goal Y position in field NWU meters
-     * @param gamePieceCount         number of game pieces held
-     * @param intakeActive           true if intake is running
-     * @param frontExtensionDeployed true if front intake extension is deployed
-     * @param shootRequested         true if firing is actively requested
-     * @param measuredTurretYawRad   actual turret yaw in radians, or {@code Double.NaN} to compare against commanded clamped yaw
-     * @param outSolution            pre-allocated output struct
+     * @param robotPose              current robot pose in field NWU coordinates
+     * @param fieldVelocity          current robot velocity in field NWU coordinates (vx, vy, omega)
+     * @param targetFieldPos         fixed goal coordinates in field NWU coordinates
+     * @param gamePieceCount         current number of game pieces held
+     * @param intakeActive           true if intake is actively running
+     * @param frontExtensionDeployed true if the front intake mechanism is deployed
+     * @param shootRequested         true if the driver/auton is actively requesting a shot
+     * @param measuredTurretYawRad   current actual/estimated turret yaw in robot NWU radians
+     * @param dtSeconds              loop timestep in seconds
+     * @param outSolution            pre-allocated output structure populated in-place
+     */
+    public void solve(
+            Pose2d robotPose,
+            ChassisSpeeds fieldVelocity,
+            Vec2d targetFieldPos,
+            int gamePieceCount,
+            boolean intakeActive,
+            boolean frontExtensionDeployed,
+            boolean shootRequested,
+            double measuredTurretYawRad,
+            double dtSeconds,
+            ShotSolution outSolution) {
+        solvePrimitives(
+                robotPose.x,
+                robotPose.y,
+                robotPose.heading,
+                fieldVelocity.vx,
+                fieldVelocity.vy,
+                fieldVelocity.omega,
+                targetFieldPos.x,
+                targetFieldPos.y,
+                gamePieceCount,
+                intakeActive,
+                frontExtensionDeployed,
+                shootRequested,
+                measuredTurretYawRad,
+                dtSeconds,
+                outSolution);
+    }
+
+    /**
+     * Primitive zero-allocation fixed-point contraction solver assuming default loop timestep
+     * {@link #DEFAULT_SOLVE_DT_SEC}.
      */
     public void solvePrimitives(
             double robotX,
@@ -297,21 +395,88 @@ public final class SotmSolver {
             boolean shootRequested,
             double measuredTurretYawRad,
             ShotSolution outSolution) {
+        solvePrimitives(
+                robotX,
+                robotY,
+                robotHeadingRad,
+                fieldVx,
+                fieldVy,
+                omegaRadPerSec,
+                targetX,
+                targetY,
+                gamePieceCount,
+                intakeActive,
+                frontExtensionDeployed,
+                shootRequested,
+                measuredTurretYawRad,
+                DEFAULT_SOLVE_DT_SEC,
+                outSolution);
+    }
+
+    /**
+     * Primitive zero-allocation fixed-point contraction solver with explicit loop timestep {@code dtSeconds}.
+     *
+     * @param robotX                 robot X position in field NWU meters
+     * @param robotY                 robot Y position in field NWU meters
+     * @param robotHeadingRad        robot heading in field NWU radians (+CCW)
+     * @param fieldVx                robot field-frame X velocity in m/s
+     * @param fieldVy                robot field-frame Y velocity in m/s
+     * @param omegaRadPerSec         robot yaw angular rate in rad/s (+CCW)
+     * @param targetX                goal X position in field NWU meters
+     * @param targetY                goal Y position in field NWU meters
+     * @param gamePieceCount         number of game pieces held
+     * @param intakeActive           true if intake is running
+     * @param frontExtensionDeployed true if front intake extension is deployed
+     * @param shootRequested         true if firing is actively requested
+     * @param measuredTurretYawRad   actual turret yaw in radians, or {@code Double.NaN} to compare against commanded clamped yaw
+     * @param dtSeconds              loop timestep in seconds
+     * @param outSolution            pre-allocated output struct
+     */
+    public void solvePrimitives(
+            double robotX,
+            double robotY,
+            double robotHeadingRad,
+            double fieldVx,
+            double fieldVy,
+            double omegaRadPerSec,
+            double targetX,
+            double targetY,
+            int gamePieceCount,
+            boolean intakeActive,
+            boolean frontExtensionDeployed,
+            boolean shootRequested,
+            double measuredTurretYawRad,
+            double dtSeconds,
+            ShotSolution outSolution) {
 
         double rawVx = Double.isFinite(fieldVx) ? fieldVx : 0.0;
         double rawVy = Double.isFinite(fieldVy) ? fieldVy : 0.0;
         double rawOmega = Double.isFinite(omegaRadPerSec) ? omegaRadPerSec : 0.0;
 
-        if (velocityFilterAlpha < MAX_FILTER_ALPHA) {
+        double safeDt = (Double.isFinite(dtSeconds) && dtSeconds > 0.0)
+                ? Math.min(dtSeconds, 0.25)
+                : DEFAULT_SOLVE_DT_SEC;
+        double effectiveAlpha;
+        if (useTimeConstantFilter && velocityFilterTimeConstantSec > 1.0e-6) {
+            effectiveAlpha = MathUtil.clamp(
+                    1.0 - Math.exp(-safeDt / velocityFilterTimeConstantSec),
+                    MIN_FILTER_ALPHA,
+                    MAX_FILTER_ALPHA);
+            this.velocityFilterAlpha = effectiveAlpha;
+        } else {
+            effectiveAlpha = this.velocityFilterAlpha;
+        }
+
+        if (effectiveAlpha < MAX_FILTER_ALPHA) {
             if (!filterInitialized) {
                 filteredFieldVx = rawVx;
                 filteredFieldVy = rawVy;
                 filteredOmega = rawOmega;
                 filterInitialized = true;
             } else {
-                filteredFieldVx += velocityFilterAlpha * (rawVx - filteredFieldVx);
-                filteredFieldVy += velocityFilterAlpha * (rawVy - filteredFieldVy);
-                filteredOmega += velocityFilterAlpha * (rawOmega - filteredOmega);
+                filteredFieldVx += effectiveAlpha * (rawVx - filteredFieldVx);
+                filteredFieldVy += effectiveAlpha * (rawVy - filteredFieldVy);
+                filteredOmega += effectiveAlpha * (rawOmega - filteredOmega);
             }
         } else {
             filteredFieldVx = rawVx;
@@ -324,14 +489,20 @@ public final class SotmSolver {
         double effVy = (speed < stationaryVelDeadbandMPerS) ? 0.0 : filteredFieldVy;
         double effOmega = (Math.abs(filteredOmega) < stationaryOmegaDeadbandRadPerSec) ? 0.0 : filteredOmega;
 
-        double cosTheta = Math.cos(robotHeadingRad);
-        double sinTheta = Math.sin(robotHeadingRad);
+        double predX = robotX + effVx * feederLatencySec;
+        double predY = robotY + effVy * feederLatencySec;
+        double predHeading = (feederLatencySec > 0.0)
+                ? MathUtil.wrapAngleRad(robotHeadingRad + effOmega * feederLatencySec)
+                : robotHeadingRad;
+
+        double cosTheta = Math.cos(predHeading);
+        double sinTheta = Math.sin(predHeading);
 
         // Step 1: Turret launch pivot position in field frame
         double rotOffsetX = turretOffsetXMeters * cosTheta - turretOffsetYMeters * sinTheta;
         double rotOffsetY = turretOffsetXMeters * sinTheta + turretOffsetYMeters * cosTheta;
-        double launchX = robotX + rotOffsetX;
-        double launchY = robotY + rotOffsetY;
+        double launchX = predX + rotOffsetX;
+        double launchY = predY + rotOffsetY;
 
         // Step 2: Turret launch pivot velocity in field frame: v_pivot = v_robot + omega x r_turret
         double pivotVx = effVx - effOmega * rotOffsetY;
@@ -375,8 +546,9 @@ public final class SotmSolver {
         double denom = Math.max(distSq, 1.0e-6);
         double losRate = (deltaX * (-pivotVy) - deltaY * (-pivotVx)) / denom;
 
-        double psiInst = MathUtil.wrapAngleRad(psiField - robotHeadingRad);
-        double phaseLeadRad = (losRate - effOmega) * servoPhaseLagSec;
+        double psiInst = MathUtil.wrapAngleRad(psiField - predHeading);
+        double relRate = losRate - effOmega;
+        double phaseLeadRad = relRate * servoPhaseLagSec;
 
         outSolution.virtualTargetX = virtX;
         outSolution.virtualTargetY = virtY;
@@ -410,6 +582,7 @@ public final class SotmSolver {
             outSolution.headingAssistOmegaRadPerSec = 0.0;
             double actualYaw = Double.isNaN(measuredTurretYawRad) ? 0.0 : measuredTurretYawRad;
             outSolution.aimErrorRad = MathUtil.wrapAngleRad(psiInst - actualYaw);
+            backlashAnchorYawRad = 0.0;
             readyLatched = false;
             outSolution.isReadyToFire = false;
             return;
@@ -427,8 +600,12 @@ public final class SotmSolver {
         }
         double clampedInstYaw = MathUtil.clamp(signedInstPsi, -softLimitRad, softLimitRad);
         double clampedLeadedYaw = MathUtil.clamp(signedLeadedPsi, -softLimitRad, softLimitRad);
+
+        updateTurretBacklashDirection(clampedLeadedYaw, relRate);
+        double servoCmdYaw = clampedLeadedYaw + lastTurretDirectionSign * backlashHalfAngleRad;
+
         outSolution.turretYawRad = clampedInstYaw;
-        outSolution.turretServoNormalized = yawRadToServoNormalized(clampedLeadedYaw);
+        outSolution.turretServoNormalized = yawRadToServoNormalized(servoCmdYaw);
 
         if (Math.abs(signedInstPsi) <= assistOnsetRad) {
             outSolution.inSoftStopAssistZone = false;
@@ -503,10 +680,48 @@ public final class SotmSolver {
         return (servoNormalized - centerPwm) * totalPhysicalSpanRad;
     }
 
+    private void updateTurretBacklashDirection(double clampedLeadedYaw, double relRateRadPerSec) {
+        if (!turretDirectionInitialized) {
+            backlashAnchorYawRad = clampedLeadedYaw;
+            if (Math.abs(relRateRadPerSec) > 1.0e-3) {
+                lastTurretDirectionSign = (relRateRadPerSec >= 0.0) ? 1.0 : -1.0;
+            } else if (Math.abs(clampedLeadedYaw) > 1.0e-6) {
+                lastTurretDirectionSign = (clampedLeadedYaw >= 0.0) ? 1.0 : -1.0;
+            } else {
+                lastTurretDirectionSign = 0.0;
+            }
+            turretDirectionInitialized = true;
+            return;
+        }
+
+        double deltaYaw = clampedLeadedYaw - backlashAnchorYawRad;
+        if (lastTurretDirectionSign > 0.0) {
+            if (deltaYaw > 0.0) {
+                backlashAnchorYawRad = clampedLeadedYaw;
+            } else if (deltaYaw < -BACKLASH_HYSTERESIS_RAD) {
+                lastTurretDirectionSign = -1.0;
+                backlashAnchorYawRad = clampedLeadedYaw;
+            }
+        } else if (lastTurretDirectionSign < 0.0) {
+            if (deltaYaw < 0.0) {
+                backlashAnchorYawRad = clampedLeadedYaw;
+            } else if (deltaYaw > BACKLASH_HYSTERESIS_RAD) {
+                lastTurretDirectionSign = 1.0;
+                backlashAnchorYawRad = clampedLeadedYaw;
+            }
+        } else if (Math.abs(deltaYaw) > BACKLASH_HYSTERESIS_RAD) {
+            lastTurretDirectionSign = (deltaYaw > 0.0) ? 1.0 : -1.0;
+            backlashAnchorYawRad = clampedLeadedYaw;
+        }
+    }
+
     public void resetReadinessLatch() {
         this.readyLatched = false;
         this.blindSpotLatched = false;
         this.blindSpotTurnSign = 0.0;
+        this.turretDirectionInitialized = false;
+        this.lastTurretDirectionSign = 0.0;
+        this.backlashAnchorYawRad = 0.0;
     }
 
     /**
@@ -521,6 +736,7 @@ public final class SotmSolver {
             double alpha,
             double stationaryVelDeadbandMPerS,
             double stationaryOmegaDeadbandRadPerSec) {
+        this.useTimeConstantFilter = false;
         if (Double.isFinite(alpha)) {
             this.velocityFilterAlpha = MathUtil.clamp(alpha, MIN_FILTER_ALPHA, MAX_FILTER_ALPHA);
         }
@@ -530,6 +746,67 @@ public final class SotmSolver {
         if (Double.isFinite(stationaryOmegaDeadbandRadPerSec)) {
             this.stationaryOmegaDeadbandRadPerSec = Math.max(0.0, stationaryOmegaDeadbandRadPerSec);
         }
+    }
+
+    /**
+     * Configures a {@code dt}-invariant continuous-time exponential velocity filter time constant
+     * {@code tauSec} ({@code alpha(dt) = 1 - exp(-dt / tauSec)}). Passing {@code <= 0} disables
+     * smoothing ({@code alpha = 1.0}).
+     *
+     * @param tauSec filter time constant in seconds (recommended {@code 0.016 s})
+     */
+    public void setVelocityFilterTimeConstantSec(double tauSec) {
+        if (!Double.isFinite(tauSec)) {
+            return;
+        }
+        if (tauSec <= 0.0) {
+            this.velocityFilterTimeConstantSec = 0.0;
+            this.useTimeConstantFilter = false;
+            this.velocityFilterAlpha = MAX_FILTER_ALPHA;
+        } else {
+            this.velocityFilterTimeConstantSec = tauSec;
+            this.useTimeConstantFilter = true;
+        }
+    }
+
+    public double getVelocityFilterTimeConstantSec() {
+        return velocityFilterTimeConstantSec;
+    }
+
+    /**
+     * Configures the feeder-to-muzzle launch latency in seconds used to project the robot launch
+     * pose forward to the predicted ball-exit instant.
+     *
+     * @param tauFeedSec feeder transit latency in seconds (clamped to {@code [0.0, 0.50]})
+     */
+    public void setFeederLatencySec(double tauFeedSec) {
+        if (Double.isFinite(tauFeedSec)) {
+            this.feederLatencySec = MathUtil.clamp(tauFeedSec, 0.0, 0.50);
+        }
+    }
+
+    public double getFeederLatencySec() {
+        return feederLatencySec;
+    }
+
+    /**
+     * Configures the half-backlash gear lash compensation angle in radians ({@code delta_bl / 2})
+     * added with directional hysteresis to the turret servo command prior to PWM conversion.
+     *
+     * @param halfBacklashRad half of total gear-train backlash in radians ({@code >= 0.0})
+     */
+    public void setBacklashHalfAngleRad(double halfBacklashRad) {
+        if (Double.isFinite(halfBacklashRad)) {
+            this.backlashHalfAngleRad = MathUtil.clamp(halfBacklashRad, 0.0, Math.toRadians(5.0));
+        }
+    }
+
+    public double getBacklashHalfAngleRad() {
+        return backlashHalfAngleRad;
+    }
+
+    public double getLastTurretDirectionSign() {
+        return lastTurretDirectionSign;
     }
 
     /**
