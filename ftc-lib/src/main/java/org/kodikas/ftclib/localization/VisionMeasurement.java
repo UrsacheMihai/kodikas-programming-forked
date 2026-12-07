@@ -30,6 +30,12 @@ public final class VisionMeasurement {
     /** Number of confirmed fiducial markers contributing to this pose observation. */
     public int tagCount;
 
+    /**
+     * Pure optical multi-tag robot heading in field NWU radians (independent of gyro priors,
+     * e.g., MegaTag1 multi-tag PnP yaw), or {@link Double#NaN} when unavailable.
+     */
+    public double mt1HeadingRad;
+
     /** True if the measurement passed hardware/pipeline validity checks. */
     public boolean valid;
 
@@ -40,7 +46,7 @@ public final class VisionMeasurement {
 
     /**
      * Populates all measurement fields in-place with zero heap allocations (defaulting {@code tagCount}
-     * to {@code 1} when {@code valid} is {@code true}).
+     * to {@code 1} when {@code valid} is {@code true}, and {@code mt1HeadingRad} to {@link Double#NaN}).
      *
      * @param fieldX            measured robot X coordinate in field NWU meters
      * @param fieldY            measured robot Y coordinate in field NWU meters
@@ -69,11 +75,13 @@ public final class VisionMeasurement {
                 tagDistanceMeters,
                 tagId,
                 valid ? 1 : 0,
+                Double.NaN,
                 valid);
     }
 
     /**
-     * Populates all measurement fields including explicit multi-tag count in-place with zero heap allocations.
+     * Populates all measurement fields including explicit multi-tag count in-place with zero heap allocations
+     * (defaulting {@code mt1HeadingRad} to {@link Double#NaN}).
      *
      * @param fieldX            measured robot X coordinate in field NWU meters
      * @param fieldY            measured robot Y coordinate in field NWU meters
@@ -95,12 +103,52 @@ public final class VisionMeasurement {
             int tagId,
             int tagCount,
             boolean valid) {
+        set(
+                fieldX,
+                fieldY,
+                fieldHeadingRad,
+                latencySeconds,
+                tagAreaPercent,
+                tagDistanceMeters,
+                tagId,
+                tagCount,
+                Double.NaN,
+                valid);
+    }
+
+    /**
+     * Populates all measurement fields including explicit multi-tag count and independent
+     * MegaTag1 optical heading in-place with zero heap allocations.
+     *
+     * @param fieldX            measured robot X coordinate in field NWU meters
+     * @param fieldY            measured robot Y coordinate in field NWU meters
+     * @param fieldHeadingRad   measured robot heading in field NWU radians
+     * @param latencySeconds    pipeline capture and transport latency in seconds
+     * @param tagAreaPercent    fiducial viewport area percentage
+     * @param tagDistanceMeters average/primary distance from camera to fiducial in meters
+     * @param tagId             primary detected fiducial ID
+     * @param tagCount          number of confirmed fiducial markers used in the solve
+     * @param mt1HeadingRad     independent optical multi-tag heading in field NWU radians (or {@code Double.NaN})
+     * @param valid             true if the observation is valid
+     */
+    public void set(
+            double fieldX,
+            double fieldY,
+            double fieldHeadingRad,
+            double latencySeconds,
+            double tagAreaPercent,
+            double tagDistanceMeters,
+            int tagId,
+            int tagCount,
+            double mt1HeadingRad,
+            boolean valid) {
         this.measuredFieldPose.set(fieldX, fieldY, fieldHeadingRad);
         this.latencySeconds = latencySeconds;
         this.tagAreaPercent = tagAreaPercent;
         this.tagDistanceMeters = tagDistanceMeters;
         this.tagId = tagId;
         this.tagCount = Math.max(0, tagCount);
+        this.mt1HeadingRad = mt1HeadingRad;
         this.valid = valid;
     }
 
@@ -112,6 +160,7 @@ public final class VisionMeasurement {
         this.tagDistanceMeters = 0.0;
         this.tagId = -1;
         this.tagCount = 0;
+        this.mt1HeadingRad = Double.NaN;
         this.valid = false;
     }
 
@@ -127,6 +176,7 @@ public final class VisionMeasurement {
         this.tagDistanceMeters = other.tagDistanceMeters;
         this.tagId = other.tagId;
         this.tagCount = other.tagCount;
+        this.mt1HeadingRad = other.mt1HeadingRad;
         this.valid = other.valid;
     }
 

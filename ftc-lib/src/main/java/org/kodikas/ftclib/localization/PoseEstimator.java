@@ -62,7 +62,28 @@ public final class PoseEstimator {
     /** Residual heading discrepancy threshold in radians below which post-ESD re-anchoring marks converged. */
     public static final double HEADING_REANCHOR_CONVERGED_RAD = Math.toRadians(1.5);
 
+    /** Default maximum plausible dead-wheel pod linear acceleration in m/s^2 before seam-bounce clamping. */
+    public static final double DEFAULT_MAX_POD_ACCEL_M_PER_S2 = 18.0;
+
+    /** Default angular acceleration threshold in rad/s^2 flagging a possible sub-threshold mechanical impact shock. */
+    public static final double DEFAULT_IMPACT_SHOCK_ALPHA_RAD_PER_S2 = 85.0;
+
+    /** Maximum average fiducial distance in meters for the multi-tag MegaTag1 innovation-consistency heading observer. */
+    public static final double DEFAULT_MT1_MAX_DIST_METERS = 2.40;
+
+    /** Maximum chassis yaw rate in deg/s for the multi-tag MegaTag1 innovation-consistency heading observer. */
+    public static final double DEFAULT_MT1_MAX_OMEGA_DEG_PER_SEC = 25.0;
+
+    /** Maximum chassis linear speed in m/s for the multi-tag MegaTag1 innovation-consistency heading observer. */
+    public static final double DEFAULT_MT1_MAX_SPEED_M_PER_S = 0.70;
+
+    /** Minimum elapsed time in seconds after a camera pitch servo move before accepting MegaTag1 heading innovations. */
+    public static final double DEFAULT_MT1_MIN_PITCH_SETTLE_SEC = 0.20;
+
     private static final int HISTORY_CAPACITY = 64;
+    private static final int MT1_BUFFER_CAPACITY = 5;
+    private static final double SINGLE_TAG_QUADRATIC_COEFF = 0.35;
+    private static final double SINGLE_TAG_REF_NUMERATOR = 1.0 + SINGLE_TAG_QUADRATIC_COEFF * 1.5 * 1.5;
     private static final double MAX_LATENCY_COMPENSATION_SEC = 0.25;
     private static final double SMALL_ANGLE_EPS = 1.0e-5;
 
@@ -83,6 +104,11 @@ public final class PoseEstimator {
     private int histCount = 0;
     private double elapsedTimeSec = 0.0;
 
+    private final double[] mt1InnovationsRad = new double[MT1_BUFFER_CAPACITY];
+    private final double[] mt1Scratch = new double[MT1_BUFFER_CAPACITY];
+    private int mt1Head = 0;
+    private int mt1Count = 0;
+
     private double maxStepMetersPerTick = DEFAULT_MAX_STEP_METERS_PER_TICK;
     private double maxHeadingStepRadPerTick = DEFAULT_MAX_HEADING_STEP_RAD_PER_TICK;
     private double visionAlpha = DEFAULT_VISION_ALPHA;
@@ -91,6 +117,18 @@ public final class PoseEstimator {
     private double pitchTransitBlankoutSec = DEFAULT_PITCH_TRANSIT_BLANKOUT_SEC;
     private double maxVisionOmegaRadPerSec = Math.toRadians(DEFAULT_MAX_VISION_OMEGA_DEG_PER_SEC);
 
+    private double podFwdSkewRad = 0.0;
+    private double podStrSkewRad = 0.0;
+    private double podDeskewM00 = 1.0;
+    private double podDeskewM01 = 0.0;
+    private double podDeskewM10 = 0.0;
+    private double podDeskewM11 = 1.0;
+    private boolean podSkewEnabled = false;
+
+    private double gyroBiasRadPerSec = 0.0;
+    private double maxPodAccelMPerS2 = DEFAULT_MAX_POD_ACCEL_M_PER_S2;
+    private double impactShockAlphaRadPerS2 = DEFAULT_IMPACT_SHOCK_ALPHA_RAD_PER_S2;
+
     private double camOffsetXMeters = 0.0;
     private double camOffsetYMeters = 0.0;
     private double turretOffsetXMeters = 0.0;
@@ -98,11 +136,20 @@ public final class PoseEstimator {
     private boolean applyCameraToTurretParallax = false;
 
     private boolean initialized = false;
+    private boolean velocitySeeded = false;
+    private boolean shockRateSeeded = false;
+    private double prevOmegaForShock = 0.0;
+    private double prevStepRateForShock = 0.0;
+    private int shockCooldownTicks = 0;
+    private boolean possibleImpactShock = false;
     private boolean hasGlitchCandidatePose = false;
     private boolean headingReanchorNeeded = false;
     private boolean autoVisionHeadingReanchorOnEsd = true;
     private int consecutiveGlitchTicks = 0;
     private int esdGlitchCount = 0;
+    private int podBounceClampCount = 0;
+    private int impactShockCount = 0;
+    private int mt1HeadingCorrectionCount = 0;
     private int visionAcceptedCount = 0;
     private int visionRejectedCount = 0;
     private int visionHeadingReanchorCount = 0;
@@ -143,11 +190,19 @@ public final class PoseEstimator {
         this.lastValidRobotVelocity.clear();
         this.lastValidFieldVelocity.clear();
         this.initialized = true;
+        this.velocitySeeded = false;
+        this.shockRateSeeded = false;
+        this.prevOmegaForShock = 0.0;
+        this.prevStepRateForShock = 0.0;
+        this.shockCooldownTicks = 0;
+        this.possibleImpactShock = false;
         this.hasGlitchCandidatePose = false;
         this.headingReanchorNeeded = false;
         this.consecutiveGlitchTicks = 0;
         this.histHead = 0;
         this.histCount = 0;
+        this.mt1Head = 0;
+        this.mt1Count = 0;
         pushHistory(this.elapsedTimeSec, x, y, wrappedHeading);
     }
 
@@ -167,11 +222,19 @@ public final class PoseEstimator {
         this.lastValidRobotVelocity.clear();
         this.lastValidFieldVelocity.clear();
         this.initialized = true;
+        this.velocitySeeded = false;
+        this.shockRateSeeded = false;
+        this.prevOmegaForShock = 0.0;
+        this.prevStepRateForShock = 0.0;
+        this.shockCooldownTicks = 0;
+        this.possibleImpactShock = false;
         this.hasGlitchCandidatePose = false;
         this.headingReanchorNeeded = false;
         this.consecutiveGlitchTicks = 0;
         this.histHead = 0;
         this.histCount = 0;
+        this.mt1Head = 0;
+        this.mt1Count = 0;
         pushHistory(this.elapsedTimeSec, fieldPose.x, fieldPose.y, wrappedFieldH);
     }
 
@@ -230,8 +293,21 @@ public final class PoseEstimator {
             estimatedPose.set(rawX, rawY, wrapped);
             lastRawPinpointPose.set(rawX, rawY, wrapped);
             if (finiteVel) {
-                lastValidRobotVelocity.set(rawVxRobot, rawVyRobot, rawOmega);
+                double initVx = rawVxRobot;
+                double initVy = rawVyRobot;
+                if (podSkewEnabled) {
+                    double vxS = podDeskewM00 * initVx + podDeskewM01 * initVy;
+                    double vyS = podDeskewM10 * initVx + podDeskewM11 * initVy;
+                    initVx = vxS;
+                    initVy = vyS;
+                }
+                double initOmega = rawOmega - gyroBiasRadPerSec;
+                lastValidRobotVelocity.set(initVx, initVy, initOmega);
                 lastValidRobotVelocity.robotToFieldInto(estimatedPose.heading, lastValidFieldVelocity);
+                velocitySeeded = true;
+                prevOmegaForShock = initOmega;
+                prevStepRateForShock = initOmega;
+                shockRateSeeded = true;
             }
             initialized = true;
             consecutiveGlitchTicks = 0;
@@ -285,6 +361,10 @@ public final class PoseEstimator {
 
         consecutiveGlitchTicks = 0;
 
+        double corrDtheta = (safeDt > 0.0 && gyroBiasRadPerSec != 0.0)
+                ? MathUtil.wrapAngleRad(dtheta - gyroBiasRadPerSec * safeDt)
+                : dtheta;
+
         // Rotate raw field displacement into the previous raw body frame
         double cosPrev = Math.cos(prevRawHeading);
         double sinPrev = Math.sin(prevRawHeading);
@@ -304,15 +384,78 @@ public final class PoseEstimator {
         double twistDx = sOverNormSq * dxBody + cOverNormSq * dyBody;
         double twistDy = -cOverNormSq * dxBody + sOverNormSq * dyBody;
 
-        scratchTwist.set(twistDx, twistDy, dtheta);
+        if (podSkewEnabled) {
+            double deskewDx = podDeskewM00 * twistDx + podDeskewM01 * twistDy;
+            double deskewDy = podDeskewM10 * twistDx + podDeskewM11 * twistDy;
+            twistDx = deskewDx;
+            twistDy = deskewDy;
+        }
+
+        scratchTwist.set(twistDx, twistDy, corrDtheta);
         scratchTwist.expInto(estimatedPose, estimatedPose);
         lastRawPinpointPose.set(rawX, rawY, wrappedRawHeading);
 
-        if (finiteVel) {
-            lastValidRobotVelocity.set(rawVxRobot, rawVyRobot, rawOmega);
-            lastValidRobotVelocity.robotToFieldInto(estimatedPose.heading, lastValidFieldVelocity);
-        } else if (safeDt > 1.0e-5) {
-            lastValidRobotVelocity.set(twistDx / safeDt, twistDy / safeDt, dtheta / safeDt);
+        if (finiteVel || safeDt > 1.0e-5) {
+            double corrVx;
+            double corrVy;
+            double corrOmega;
+            if (finiteVel) {
+                corrVx = rawVxRobot;
+                corrVy = rawVyRobot;
+                if (podSkewEnabled) {
+                    double vxS = podDeskewM00 * corrVx + podDeskewM01 * corrVy;
+                    double vyS = podDeskewM10 * corrVx + podDeskewM11 * corrVy;
+                    corrVx = vxS;
+                    corrVy = vyS;
+                }
+                corrOmega = rawOmega - gyroBiasRadPerSec;
+            } else {
+                corrVx = twistDx / safeDt;
+                corrVy = twistDy / safeDt;
+                corrOmega = corrDtheta / safeDt;
+            }
+
+            if (safeDt > 1.0e-5) {
+                double stepRate = corrDtheta / safeDt;
+                if (!shockRateSeeded) {
+                    prevOmegaForShock = corrOmega;
+                    prevStepRateForShock = stepRate;
+                    shockRateSeeded = true;
+                } else {
+                    double omegaAlpha = Math.abs(corrOmega - prevOmegaForShock) / safeDt;
+                    double stepAlpha = Math.abs(stepRate - prevStepRateForShock) / safeDt;
+                    if (omegaAlpha > impactShockAlphaRadPerS2 || stepAlpha > impactShockAlphaRadPerS2) {
+                        if (shockCooldownTicks == 0) {
+                            possibleImpactShock = true;
+                            impactShockCount++;
+                            mt1Head = 0;
+                            mt1Count = 0;
+                        }
+                        shockCooldownTicks = 3;
+                    } else if (shockCooldownTicks > 0) {
+                        shockCooldownTicks--;
+                    }
+                    prevOmegaForShock = corrOmega;
+                    prevStepRateForShock = stepRate;
+                }
+            }
+
+            if (!velocitySeeded || safeDt <= 0.0 || maxPodAccelMPerS2 <= 0.0) {
+                lastValidRobotVelocity.set(corrVx, corrVy, corrOmega);
+                velocitySeeded = true;
+            } else {
+                double dvx = corrVx - lastValidRobotVelocity.vx;
+                double dvy = corrVy - lastValidRobotVelocity.vy;
+                double dvMag = Math.hypot(dvx, dvy);
+                double maxDv = maxPodAccelMPerS2 * safeDt;
+                if (dvMag > maxDv && dvMag > 1.0e-12) {
+                    double scale = maxDv / dvMag;
+                    corrVx = lastValidRobotVelocity.vx + dvx * scale;
+                    corrVy = lastValidRobotVelocity.vy + dvy * scale;
+                    podBounceClampCount++;
+                }
+                lastValidRobotVelocity.set(corrVx, corrVy, corrOmega);
+            }
             lastValidRobotVelocity.robotToFieldInto(estimatedPose.heading, lastValidFieldVelocity);
         }
 
@@ -327,6 +470,8 @@ public final class PoseEstimator {
         if (consecutiveGlitchTicks > MAX_CONSECUTIVE_GLITCH_COAST_TICKS) {
             lastValidRobotVelocity.clear();
             lastValidFieldVelocity.clear();
+            velocitySeeded = false;
+            shockRateSeeded = false;
             return;
         }
         if (dtSeconds > 0.0) {
@@ -446,10 +591,18 @@ public final class PoseEstimator {
 
         double distanceWeight = 1.0;
         if (Double.isFinite(measurement.tagDistanceMeters) && measurement.tagDistanceMeters > 0.0) {
-            distanceWeight = MathUtil.clamp(
-                    1.5 / Math.max(0.75, measurement.tagDistanceMeters),
-                    0.4,
-                    1.35);
+            double d = measurement.tagDistanceMeters;
+            if (measurement.tagCount <= 1) {
+                distanceWeight = MathUtil.clamp(
+                        SINGLE_TAG_REF_NUMERATOR / (1.0 + SINGLE_TAG_QUADRATIC_COEFF * d * d),
+                        0.10,
+                        1.35);
+            } else {
+                distanceWeight = MathUtil.clamp(
+                        1.5 / Math.max(0.75, d),
+                        0.4,
+                        1.35);
+            }
         }
         double areaWeight = 1.0;
         if (Double.isFinite(measurement.tagAreaPercent) && measurement.tagAreaPercent > 0.0) {
@@ -486,10 +639,88 @@ public final class PoseEstimator {
                     measurement.measuredFieldPose.heading,
                     refHeading,
                     DEFAULT_HEADING_REANCHOR_ALPHA);
+        } else if (!headingReanchorNeeded
+                && measurement.tagCount >= 2
+                && Double.isFinite(measurement.mt1HeadingRad)
+                && Double.isFinite(measurement.tagDistanceMeters)
+                && measurement.tagDistanceMeters > 0.0
+                && measurement.tagDistanceMeters <= DEFAULT_MT1_MAX_DIST_METERS
+                && Math.abs(currentOmegaRadPerSec) < Math.toRadians(DEFAULT_MT1_MAX_OMEGA_DEG_PER_SEC)
+                && Math.hypot(lastValidRobotVelocity.vx, lastValidRobotVelocity.vy) < DEFAULT_MT1_MAX_SPEED_M_PER_S
+                && timeSincePitchServoMoveSec >= DEFAULT_MT1_MIN_PITCH_SETTLE_SEC) {
+            updateMultiTagHeadingObserver(measurement.mt1HeadingRad, refHeading);
         }
 
         visionAcceptedCount++;
         return true;
+    }
+
+    private void updateMultiTagHeadingObserver(double mt1HeadingRad, double historicalRefHeadingRad) {
+        double nu = MathUtil.angleDiffRad(mt1HeadingRad, historicalRefHeadingRad);
+        mt1InnovationsRad[mt1Head] = nu;
+        mt1Head = (mt1Head + 1) % MT1_BUFFER_CAPACITY;
+        if (mt1Count < MT1_BUFFER_CAPACITY) {
+            mt1Count++;
+        }
+
+        int reqFrames = possibleImpactShock ? 3 : 5;
+        if (mt1Count < reqFrames) {
+            return;
+        }
+
+        double minVal = nu;
+        double maxVal = nu;
+        mt1Scratch[0] = nu;
+        for (int i = 1; i < reqFrames; i++) {
+            int idx = (mt1Head - 1 - i + MT1_BUFFER_CAPACITY) % MT1_BUFFER_CAPACITY;
+            double unwrapped = nu + MathUtil.angleDiffRad(mt1InnovationsRad[idx], nu);
+            mt1Scratch[i] = unwrapped;
+            if (unwrapped < minVal) {
+                minVal = unwrapped;
+            }
+            if (unwrapped > maxVal) {
+                maxVal = unwrapped;
+            }
+        }
+
+        double spread = maxVal - minVal;
+        if (spread > Math.toRadians(1.5)) {
+            return;
+        }
+
+        for (int i = 1; i < reqFrames; i++) {
+            double key = mt1Scratch[i];
+            int j = i - 1;
+            while (j >= 0 && mt1Scratch[j] > key) {
+                mt1Scratch[j + 1] = mt1Scratch[j];
+                j--;
+            }
+            mt1Scratch[j + 1] = key;
+        }
+
+        double medianRad = MathUtil.wrapAngleRad(mt1Scratch[reqFrames >> 1]);
+        double absMedian = Math.abs(medianRad);
+        if (absMedian < Math.toRadians(0.8)) {
+            possibleImpactShock = false;
+            return;
+        }
+        if (absMedian > Math.toRadians(15.0)) {
+            return;
+        }
+
+        double maxStepRad = Math.toRadians(1.5);
+        double stepRad = MathUtil.clamp(0.20 * medianRad, -maxStepRad, maxStepRad);
+        estimatedPose.heading = MathUtil.wrapAngleRad(estimatedPose.heading + stepRad);
+        for (int i = 0; i < histCount; i++) {
+            int idx = (histHead - 1 - i + HISTORY_CAPACITY) & (HISTORY_CAPACITY - 1);
+            histHeading[idx] = MathUtil.wrapAngleRad(histHeading[idx] + stepRad);
+        }
+        lastValidRobotVelocity.robotToFieldInto(estimatedPose.heading, lastValidFieldVelocity);
+        for (int i = 0; i < mt1Count; i++) {
+            int idx = (mt1Head - 1 - i + MT1_BUFFER_CAPACITY) % MT1_BUFFER_CAPACITY;
+            mt1InnovationsRad[idx] = MathUtil.wrapAngleRad(mt1InnovationsRad[idx] - stepRad);
+        }
+        mt1HeadingCorrectionCount++;
     }
 
     private void applyLatencyCompensatedHeadingBlend(
@@ -706,5 +937,125 @@ public final class PoseEstimator {
         this.maxVisionOutlierMeters = Math.max(0.0, maxVisionOutlierMeters);
         this.pitchTransitBlankoutSec = Math.max(0.0, pitchTransitBlankoutSec);
         this.maxVisionOmegaRadPerSec = Math.toRadians(Math.max(0.0, maxVisionOmegaDegPerSec));
+    }
+
+    /**
+     * Precomputes the 2x2 non-orthogonal dead-wheel pod de-skew inverse matrix from calibrated
+     * forward (+X) and strafe (+Y) pod mounting skew angles in radians:
+     * {@code det = cos(fwdSkew - strSkew)},
+     * {@code [cos(strSkew)/det, -sin(fwdSkew)/det; sin(strSkew)/det, cos(fwdSkew)/det]}.
+     *
+     * @param fwdSkewRad forward pod angular skew from +X in radians (+CCW)
+     * @param strSkewRad strafe pod angular skew from +Y in radians (+CCW)
+     */
+    public void setPodSkewAnglesRad(double fwdSkewRad, double strSkewRad) {
+        if (!Double.isFinite(fwdSkewRad) || !Double.isFinite(strSkewRad)) {
+            return;
+        }
+        double det = Math.cos(fwdSkewRad - strSkewRad);
+        if (Math.abs(det) < 1.0e-3) {
+            return;
+        }
+        this.podFwdSkewRad = fwdSkewRad;
+        this.podStrSkewRad = strSkewRad;
+        if (Math.abs(fwdSkewRad) < 1.0e-12 && Math.abs(strSkewRad) < 1.0e-12) {
+            this.podDeskewM00 = 1.0;
+            this.podDeskewM01 = 0.0;
+            this.podDeskewM10 = 0.0;
+            this.podDeskewM11 = 1.0;
+            this.podSkewEnabled = false;
+        } else {
+            this.podDeskewM00 = Math.cos(strSkewRad) / det;
+            this.podDeskewM01 = -Math.sin(fwdSkewRad) / det;
+            this.podDeskewM10 = Math.sin(strSkewRad) / det;
+            this.podDeskewM11 = Math.cos(fwdSkewRad) / det;
+            this.podSkewEnabled = true;
+        }
+    }
+
+    public double getPodFwdSkewRad() {
+        return podFwdSkewRad;
+    }
+
+    public double getPodStrSkewRad() {
+        return podStrSkewRad;
+    }
+
+    public boolean isPodSkewEnabled() {
+        return podSkewEnabled;
+    }
+
+    public double getPodDeskewM00() {
+        return podDeskewM00;
+    }
+
+    public double getPodDeskewM01() {
+        return podDeskewM01;
+    }
+
+    public double getPodDeskewM10() {
+        return podDeskewM10;
+    }
+
+    public double getPodDeskewM11() {
+        return podDeskewM11;
+    }
+
+    /**
+     * Configures stationary thermal gyro bias compensation in rad/s subtracted per tick
+     * inside {@link #updateOdometry}.
+     *
+     * @param biasRadPerSec estimated gyro bias in rad/s
+     */
+    public void setGyroBiasRadPerSec(double biasRadPerSec) {
+        if (Double.isFinite(biasRadPerSec)) {
+            this.gyroBiasRadPerSec = biasRadPerSec;
+        }
+    }
+
+    public double getGyroBiasRadPerSec() {
+        return gyroBiasRadPerSec;
+    }
+
+    /**
+     * Configures the maximum plausible dead-wheel pod linear acceleration in m/s^2 used to clamp
+     * transient tile-seam bounce velocity spikes.
+     *
+     * @param maxPodAccelMPerS2 maximum pod acceleration in m/s^2 ({@code <= 0} disables clamping)
+     */
+    public void setMaxPodAccelMPerS2(double maxPodAccelMPerS2) {
+        if (Double.isFinite(maxPodAccelMPerS2)) {
+            this.maxPodAccelMPerS2 = Math.max(0.0, maxPodAccelMPerS2);
+        }
+    }
+
+    public double getMaxPodAccelMPerS2() {
+        return maxPodAccelMPerS2;
+    }
+
+    public int getPodBounceClampCount() {
+        return podBounceClampCount;
+    }
+
+    public void setImpactShockAlphaRadPerS2(double impactShockAlphaRadPerS2) {
+        if (Double.isFinite(impactShockAlphaRadPerS2) && impactShockAlphaRadPerS2 > 0.0) {
+            this.impactShockAlphaRadPerS2 = impactShockAlphaRadPerS2;
+        }
+    }
+
+    public double getImpactShockAlphaRadPerS2() {
+        return impactShockAlphaRadPerS2;
+    }
+
+    public boolean isImpactShockDetected() {
+        return possibleImpactShock;
+    }
+
+    public int getImpactShockCount() {
+        return impactShockCount;
+    }
+
+    public int getMt1HeadingCorrectionCount() {
+        return mt1HeadingCorrectionCount;
     }
 }
