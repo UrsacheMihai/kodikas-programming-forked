@@ -65,6 +65,48 @@ public final class PathConstraints {
      */
     public double turnStictionBreakawayOmegaRadPerSec = 0.12;
 
+    /** Radius in meters around the terminal endpoint within which SE(2) terminal pose PIDF captures ({@code 0.16 m}). */
+    public double terminalCaptureRadiusM = 0.16;
+
+    /** Body-frame forward (+X) terminal position proportional gain in {@code 1/s} ({@code 4.45}). */
+    public double kPTerminalPosX = 4.45;
+
+    /** Body-frame lateral (+Y) terminal position proportional gain in {@code 1/s} ({@code 4.00}). */
+    public double kPTerminalPosY = 4.00;
+
+    /** Body-frame translational terminal integral gain in {@code 1/s^2} ({@code 1.80}). */
+    public double kITerminalPos = 1.80;
+
+    /** Body-frame forward (+X) terminal velocity damping gain ({@code 0.77}). */
+    public double kDTerminalPosX = 0.77;
+
+    /** Body-frame lateral (+Y) terminal velocity damping gain ({@code 0.70}). */
+    public double kDTerminalPosY = 0.70;
+
+    /** Terminal heading proportional gain in {@code (rad/s) / rad} ({@code 5.20}). */
+    public double kPTerminalHeading = 5.20;
+
+    /** Terminal heading integral gain in {@code (rad/s^2) / rad} ({@code 2.50}). */
+    public double kITerminalHeading = 2.50;
+
+    /** Terminal heading angular velocity damping gain ({@code 0.55}). */
+    public double kDTerminalHeading = 0.55;
+
+    /** Spatial error activation window in meters for terminal translational integral accumulation ({@code 0.10 m}). */
+    public double terminalIntegralWindowM = 0.10;
+
+    /** Angular error activation window in radians for terminal heading integral accumulation ({@code 8.0 deg}). */
+    public double terminalIntegralWindowRad = Math.toRadians(8.0);
+
+    /** Maximum translational velocity authority contributed by the terminal integral term in {@code m/s} ({@code 0.22 m/s}). */
+    public double maxTerminalIntegralVelMPerS = 0.22;
+
+    /** Maximum angular velocity authority contributed by the terminal heading integral term in {@code rad/s} ({@code 0.65 rad/s}). */
+    public double maxTerminalIntegralOmegaRadPerSec = 0.65;
+
+    /** Continuous in-tolerance dwell duration in seconds required to confirm terminal settling ({@code 0.065 s}). */
+    public double settleDwellSec = 0.065;
+
     /** Constructs a constraint struct initialized to competition defaults. */
     public PathConstraints() {
     }
@@ -143,6 +185,20 @@ public final class PathConstraints {
         this.minTranslationalSpeedMPerS = other.minTranslationalSpeedMPerS;
         this.minTurnStictionOmegaRadPerSec = other.minTurnStictionOmegaRadPerSec;
         this.turnStictionBreakawayOmegaRadPerSec = other.turnStictionBreakawayOmegaRadPerSec;
+        this.terminalCaptureRadiusM = other.terminalCaptureRadiusM;
+        this.kPTerminalPosX = other.kPTerminalPosX;
+        this.kPTerminalPosY = other.kPTerminalPosY;
+        this.kITerminalPos = other.kITerminalPos;
+        this.kDTerminalPosX = other.kDTerminalPosX;
+        this.kDTerminalPosY = other.kDTerminalPosY;
+        this.kPTerminalHeading = other.kPTerminalHeading;
+        this.kITerminalHeading = other.kITerminalHeading;
+        this.kDTerminalHeading = other.kDTerminalHeading;
+        this.terminalIntegralWindowM = other.terminalIntegralWindowM;
+        this.terminalIntegralWindowRad = other.terminalIntegralWindowRad;
+        this.maxTerminalIntegralVelMPerS = other.maxTerminalIntegralVelMPerS;
+        this.maxTerminalIntegralOmegaRadPerSec = other.maxTerminalIntegralOmegaRadPerSec;
+        this.settleDwellSec = other.settleDwellSec;
         return this;
     }
 }

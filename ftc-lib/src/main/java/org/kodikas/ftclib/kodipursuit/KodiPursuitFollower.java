@@ -17,8 +17,13 @@ import org.kodikas.ftclib.math.Vec2d;
  */
 public final class KodiPursuitFollower {
     private static final double DEFAULT_FLY_BY_RADIUS_M = 0.085;
-    private static final double TERMINAL_HOLD_KP = 4.2;
     private static final double MAX_PINNED_SPEED_LEAD_M_PER_S = 0.55;
+    private static final double APPROACH_BRAKING_LEAD_SEC = 0.112;
+    private static final double APPROACH_OVERSPEED_GAIN = 2.25;
+    private static final double TERMINAL_ACTUATOR_LEAD_SEC = 0.030;
+    private static final double TERMINAL_MOTOR_LAG_LEAD_SEC = 0.158;
+    private static final double TERMINAL_SENSOR_DELAY_COMP_SEC = 0.004;
+    private static final double MAX_SETTLE_OMEGA_RAD_PER_SEC = 0.08;
     /** Default terminal carpet stiction breakaway speed floor in meters/second ({@code 0.10 m/s}). */
     public static final double DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S = 0.10;
     /** Legacy alias for {@link #DEFAULT_MIN_TRANSLATIONAL_SPEED_M_PER_S}. */
@@ -35,8 +40,10 @@ public final class KodiPursuitFollower {
     private final Vec2d scratchNormalLeft = new Vec2d();
     private final Vec2d scratchCentripetal = new Vec2d();
     private final Vec2d scratchEndPoint = new Vec2d();
+    private final Vec2d scratchEndTangent = new Vec2d();
     private final Vec2d scratchFieldVel = new Vec2d();
     private final ChassisSpeeds scratchFieldSpeeds = new ChassisSpeeds();
+    private final ChassisSpeeds scratchGvfRobotSpeeds = new ChassisSpeeds();
 
     private KodiPathChain activeChain = null;
     private int currentSegmentIndex = 0;
@@ -46,11 +53,36 @@ public final class KodiPursuitFollower {
     private double minTranslationalSpeedOverrideMPerS = Double.NaN;
     private double terminalSettleTimeoutSec = DEFAULT_TERMINAL_SETTLE_TIMEOUT_SEC;
     private double terminalHoldElapsedSec = 0.0;
+    private double intExBody = 0.0;
+    private double intEyBody = 0.0;
+    private double intEHead = 0.0;
+    private double settleDwellElapsedSec = 0.0;
+    private double lastHeadingErrorRad = 0.0;
+    private double termRefDistM = 0.0;
+    private double termRefVelMPerS = 0.0;
+    private double termRefDecelMPerS2 = 0.0;
+    private boolean termProfileInitialized = false;
+    private boolean terminalCaptureLatched = false;
+    private boolean terminalFullAuthorityLatched = false;
     private boolean active = false;
     private boolean finished = true;
 
     /** Constructs a pre-allocated {@link KodiPursuitFollower}. */
     public KodiPursuitFollower() {
+    }
+
+    private void resetTerminalState() {
+        this.terminalHoldElapsedSec = 0.0;
+        this.intExBody = 0.0;
+        this.intEyBody = 0.0;
+        this.intEHead = 0.0;
+        this.settleDwellElapsedSec = 0.0;
+        this.termRefDistM = 0.0;
+        this.termRefVelMPerS = 0.0;
+        this.termRefDecelMPerS2 = 0.0;
+        this.termProfileInitialized = false;
+        this.terminalCaptureLatched = false;
+        this.terminalFullAuthorityLatched = false;
     }
 
     /**
@@ -63,7 +95,8 @@ public final class KodiPursuitFollower {
         this.currentSegmentIndex = 0;
         this.currentT = 0.0;
         this.commandedSpeedMPerS = 0.0;
-        this.terminalHoldElapsedSec = 0.0;
+        this.lastHeadingErrorRad = 0.0;
+        resetTerminalState();
         if (chain == null || chain.size() == 0) {
             this.active = false;
             this.finished = true;
@@ -83,7 +116,7 @@ public final class KodiPursuitFollower {
         this.active = false;
         this.finished = true;
         this.commandedSpeedMPerS = 0.0;
-        this.terminalHoldElapsedSec = 0.0;
+        resetTerminalState();
     }
 
     /**
@@ -196,6 +229,7 @@ public final class KodiPursuitFollower {
             seg.evaluateTriggers(1.0, 0.0, scheduler);
             if (currentSegmentIndex + 1 < activeChain.size()) {
                 currentSegmentIndex++;
+                resetTerminalState();
                 seg = activeChain.getSegment(currentSegmentIndex);
                 curve = seg.curve;
                 table = seg.arcLengthTable;
@@ -209,6 +243,7 @@ public final class KodiPursuitFollower {
             } else {
                 active = false;
                 finished = true;
+                resetTerminalState();
                 outRobotSpeeds.clear();
                 return;
             }
@@ -225,6 +260,14 @@ public final class KodiPursuitFollower {
                 ? Math.sqrt(measuredRobotSpeeds.vx * measuredRobotSpeeds.vx
                         + measuredRobotSpeeds.vy * measuredRobotSpeeds.vy)
                 : Double.NaN;
+        if (!isFlyBy) {
+            double aDecel = Math.max(constraints.maxDecelMPerS2, 1.0e-3);
+            double aTau = aDecel * APPROACH_BRAKING_LEAD_SEC;
+            double leadLimit = Math.max(0.0, Math.sqrt(aTau * aTau + 2.0 * aDecel * sRem) - aTau);
+            if (leadLimit < targetSpeed) {
+                targetSpeed = leadLimit;
+            }
+        }
         double dt = Math.max(0.0, dtSeconds);
         if (dt > 0.0) {
             double maxStepUp = constraints.maxAccelMPerS2 * dt;
@@ -247,78 +290,118 @@ public final class KodiPursuitFollower {
         double distToEnd = Math.sqrt(dxEnd * dxEnd + dyEnd * dyEnd);
         double kappa = curve.curvature(currentT);
 
-        boolean inTerminalHold = !isFlyBy && (currentT >= 0.98 || sRem <= 0.12 || distToEnd <= 0.12);
+        double rCap = Math.max(constraints.positionToleranceM, constraints.terminalCaptureRadiusM);
+        boolean entersTerminalCapture = !isFlyBy
+                && (currentT >= 0.94 || sRem <= rCap)
+                && distToEnd <= rCap;
+        if (!isFlyBy) {
+            if (entersTerminalCapture) {
+                terminalCaptureLatched = true;
+            } else if (terminalCaptureLatched && distToEnd > 2.5 * rCap) {
+                resetTerminalState();
+            }
+        } else if (terminalCaptureLatched) {
+            resetTerminalState();
+        }
+        boolean inTerminalCapture = !isFlyBy && terminalCaptureLatched;
+
+        boolean activeApproachOverspeedBraking = false;
+        double approachOverspeed = 0.0;
+        double approachBrakeWeight = 0.0;
+        double preBrakeSpeedMPerS = targetSpeed;
+        if (!isFlyBy
+                && !terminalFullAuthorityLatched
+                && Double.isFinite(measuredLinearSpeed)
+                && sRem < 0.85
+                && measuredLinearSpeed > targetSpeed + 0.02) {
+            approachOverspeed = measuredLinearSpeed - (targetSpeed + 0.02);
+            approachBrakeWeight = MathUtil.clamp((0.85 - sRem) / 0.45, 0.25, 1.0);
+            commandedSpeedMPerS = Math.max(
+                    0.0,
+                    targetSpeed - APPROACH_OVERSPEED_GAIN * approachBrakeWeight * approachOverspeed);
+            activeApproachOverspeedBraking = true;
+        }
+
         double configuredStictionFloor = Double.isFinite(minTranslationalSpeedOverrideMPerS)
                 ? minTranslationalSpeedOverrideMPerS
                 : Math.max(0.0, constraints.minTranslationalSpeedMPerS);
         double stictionFloor = Math.min(configuredStictionFloor, constraints.maxVelMPerS);
-        double fvx;
-        double fvy;
-
-        if (inTerminalHold) {
-            terminalHoldElapsedSec += dt;
-            double holdSpeed;
-            if (distToEnd <= constraints.positionToleranceM) {
-                holdSpeed = 0.0;
-            } else {
-                double propSpeed = Math.min(constraints.maxVelMPerS, TERMINAL_HOLD_KP * distToEnd);
-                double decelEnvelope = Math.sqrt(2.0 * Math.max(constraints.maxDecelMPerS2, 0.5) * distToEnd);
-                double rawHoldSpeed = Math.min(propSpeed, decelEnvelope);
-                holdSpeed = Math.max(rawHoldSpeed, stictionFloor);
-            }
-            commandedSpeedMPerS = holdSpeed;
-            if (distToEnd > MathUtil.EPSILON && holdSpeed > 0.0) {
-                fvx = holdSpeed * (dxEnd / distToEnd);
-                fvy = holdSpeed * (dyEnd / distToEnd);
-            } else {
-                fvx = 0.0;
-                fvy = 0.0;
-            }
-        } else {
-            terminalHoldElapsedSec = 0.0;
-            if (distToEnd > constraints.positionToleranceM && commandedSpeedMPerS < stictionFloor) {
-                commandedSpeedMPerS = stictionFloor;
-            }
-            velocityEnvelope.computeCentripetalFeedforwardInto(
-                    commandedSpeedMPerS,
-                    kappa,
-                    scratchNormalLeft,
-                    constraints.kCentripetal,
-                    scratchCentripetal);
-            double latNorm = 1.0 / Math.max(constraints.maxLateralAccelMPerS2, 1.0);
-            double latRatio = MathUtil.clamp(
-                    constraints.kCentripetal * commandedSpeedMPerS * commandedSpeedMPerS * kappa * latNorm,
-                    -0.35,
-                    0.35);
-            double vCent = latRatio * commandedSpeedMPerS * 0.25;
-            double rawVx = commandedSpeedMPerS * scratchGvfDir.x + vCent * scratchNormalLeft.x;
-            double rawVy = commandedSpeedMPerS * scratchGvfDir.y + vCent * scratchNormalLeft.y;
-            double rawMag = Math.sqrt(rawVx * rawVx + rawVy * rawVy);
-            if (rawMag > commandedSpeedMPerS && rawMag > MathUtil.EPSILON) {
-                double scale = commandedSpeedMPerS / rawMag;
-                rawVx *= scale;
-                rawVy *= scale;
-            }
-            fvx = rawVx;
-            fvy = rawVy;
+        if (!inTerminalCapture
+                && !activeApproachOverspeedBraking
+                && distToEnd > constraints.positionToleranceM
+                && commandedSpeedMPerS < stictionFloor) {
+            commandedSpeedMPerS = stictionFloor;
         }
 
-        scratchFieldVel.set(fvx, fvy);
+        velocityEnvelope.computeCentripetalFeedforwardInto(
+                commandedSpeedMPerS,
+                kappa,
+                scratchNormalLeft,
+                constraints.kCentripetal,
+                scratchCentripetal);
+        double centMag = scratchCentripetal.x * scratchNormalLeft.x + scratchCentripetal.y * scratchNormalLeft.y;
+        double vCent = MathUtil.clamp(0.68 * centMag, -0.55 * Math.max(commandedSpeedMPerS, 0.25), 0.55 * Math.max(commandedSpeedMPerS, 0.25));
+        boolean hasMeasured = (measuredRobotSpeeds != null);
+        double vNormMeas = 0.0;
+        if (hasMeasured && Double.isFinite(measuredRobotSpeeds.vx) && Double.isFinite(measuredRobotSpeeds.vy)) {
+            double cosHApp = Math.cos(currentPose.heading);
+            double sinHApp = Math.sin(currentPose.heading);
+            double measFieldVx = measuredRobotSpeeds.vx * cosHApp - measuredRobotSpeeds.vy * sinHApp;
+            double measFieldVy = measuredRobotSpeeds.vx * sinHApp + measuredRobotSpeeds.vy * cosHApp;
+            vNormMeas = measFieldVx * scratchNormalLeft.x + measFieldVy * scratchNormalLeft.y;
+        }
+        double rawVx;
+        double rawVy;
+        double speedCap;
+        if (activeApproachOverspeedBraking) {
+            double gvfTan = scratchGvfDir.x * scratchTangent.x + scratchGvfDir.y * scratchTangent.y;
+            double gvfNorm = scratchGvfDir.x * scratchNormalLeft.x + scratchGvfDir.y * scratchNormalLeft.y;
+            double vTan = Math.max(
+                    -0.55,
+                    targetSpeed * gvfTan - APPROACH_OVERSPEED_GAIN * approachBrakeWeight * approachOverspeed);
+            double normDriveSpeed = Math.max(preBrakeSpeedMPerS, Math.min(constraints.maxVelMPerS, 1.15));
+            double vNormGvf = normDriveSpeed * gvfNorm;
+            double vNorm = vNormGvf + vCent - (hasMeasured ? 0.65 * (vNormMeas - vNormGvf) : 0.0);
+            rawVx = vTan * scratchTangent.x + vNorm * scratchNormalLeft.x;
+            rawVy = vTan * scratchTangent.y + vNorm * scratchNormalLeft.y;
+            speedCap = Math.min(Math.max(preBrakeSpeedMPerS, 0.70), constraints.maxVelMPerS);
+        } else {
+            double gvfTan = scratchGvfDir.x * scratchTangent.x + scratchGvfDir.y * scratchTangent.y;
+            double gvfNorm = scratchGvfDir.x * scratchNormalLeft.x + scratchGvfDir.y * scratchNormalLeft.y;
+            double vTan = commandedSpeedMPerS * gvfTan;
+            double normDriveSpeed = (!isFlyBy && distToEnd > rCap)
+                    ? Math.max(commandedSpeedMPerS, Math.min(constraints.maxVelMPerS, 0.85))
+                    : commandedSpeedMPerS;
+            double vNormGvf = normDriveSpeed * gvfNorm;
+            double vNorm = vNormGvf + vCent - (hasMeasured ? 0.55 * (vNormMeas - vNormGvf) : 0.0);
+            rawVx = vTan * scratchTangent.x + vNorm * scratchNormalLeft.x;
+            rawVy = vTan * scratchTangent.y + vNorm * scratchNormalLeft.y;
+            speedCap = commandedSpeedMPerS;
+        }
+        double rawMag = Math.sqrt(rawVx * rawVx + rawVy * rawVy);
+        if (rawMag > speedCap && rawMag > MathUtil.EPSILON) {
+            double scale = speedCap / rawMag;
+            rawVx *= scale;
+            rawVy *= scale;
+        }
+        scratchFieldVel.set(rawVx, rawVy);
 
         double baseProgress = (sTotal > MathUtil.EPSILON) ? (sCurr / sTotal) : 1.0;
         double progressFraction;
-        if (inTerminalHold) {
-            double holdSpan = Math.max(1.0e-3, 0.12 - constraints.positionToleranceM);
+        if (inTerminalCapture) {
+            double holdSpan = Math.max(1.0e-3, rCap - constraints.positionToleranceM);
             double holdBlend = MathUtil.clamp(
-                    (0.12 - Math.max(distToEnd, constraints.positionToleranceM)) / holdSpan,
+                    (rCap - Math.max(distToEnd, constraints.positionToleranceM)) / holdSpan,
                     0.0,
                     1.0);
             progressFraction = baseProgress + holdBlend * (1.0 - baseProgress);
         } else {
             progressFraction = baseProgress;
         }
-        double measuredOmega = (measuredRobotSpeeds != null) ? measuredRobotSpeeds.omega : 0.0;
-        double omegaCmd = headingController.computeOmega(
+        double measuredOmega = (hasMeasured && Double.isFinite(measuredRobotSpeeds.omega))
+                ? measuredRobotSpeeds.omega
+                : 0.0;
+        double omegaGvf = headingController.computeOmega(
                 seg.headingMode,
                 currentPose,
                 measuredOmega,
@@ -332,42 +415,245 @@ public final class KodiPursuitFollower {
                 seg.endHeadingRad,
                 seg.targetLockPoint,
                 constraints);
+        this.lastHeadingErrorRad = headingController.getLastHeadingErrorRad();
 
-        if (!isFlyBy) {
-            double evalMeasuredSpeed = Double.isFinite(measuredLinearSpeed)
-                    ? measuredLinearSpeed
-                    : commandedSpeedMPerS;
-            double headingErrorAbs = (seg.headingMode == HeadingController.HeadingMode.CONSTANT
-                    || seg.headingMode == HeadingController.HeadingMode.INTERPOLATED)
-                    ? Math.abs(MathUtil.angleDiffRad(seg.endHeadingRad, currentPose.heading))
-                    : Math.abs(headingController.getLastHeadingErrorRad());
-            boolean settledNormally = distToEnd <= constraints.positionToleranceM
-                    && headingErrorAbs <= constraints.headingToleranceRad
-                    && (evalMeasuredSpeed <= constraints.settleVelocityMPerS
-                            && commandedSpeedMPerS <= constraints.settleVelocityMPerS);
-            double timeoutPosScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.50 : 1.75;
-            double timeoutHeadingScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.00 : 1.75;
-            boolean settledByTimeout = terminalHoldElapsedSec >= terminalSettleTimeoutSec
-                    && distToEnd <= timeoutPosScale * constraints.positionToleranceM
-                    && headingErrorAbs <= timeoutHeadingScale * constraints.headingToleranceRad;
-            if (settledNormally || settledByTimeout) {
-                seg.evaluateTriggers(1.0, 0.0, scheduler);
-                if (currentSegmentIndex + 1 < activeChain.size()) {
-                    currentSegmentIndex++;
-                    currentT = 0.0;
-                    commandedSpeedMPerS = 0.0;
-                    terminalHoldElapsedSec = 0.0;
+        if (!inTerminalCapture) {
+            resetTerminalState();
+            scratchFieldSpeeds.set(rawVx, rawVy, omegaGvf);
+            scratchFieldSpeeds.fieldToRobotInto(currentPose.heading, outRobotSpeeds);
+            return;
+        }
+
+        terminalHoldElapsedSec += dt;
+        scratchFieldSpeeds.set(rawVx, rawVy, omegaGvf);
+        scratchFieldSpeeds.fieldToRobotInto(currentPose.heading, scratchGvfRobotSpeeds);
+
+        double rFull = 0.94 * rCap;
+        if (distToEnd <= rFull || currentT >= 0.99) {
+            terminalFullAuthorityLatched = true;
+        }
+        double beta;
+        if (terminalFullAuthorityLatched) {
+            beta = 1.0;
+        } else {
+            double span = Math.max(1.0e-6, rCap - rFull);
+            double u = MathUtil.clamp((rCap - distToEnd) / span, 0.0, 1.0);
+            beta = u * u * (3.0 - 2.0 * u);
+        }
+
+        double targetTermHeading;
+        if (seg.headingMode == HeadingController.HeadingMode.TANGENT) {
+            curve.unitTangentInto(1.0, scratchEndTangent);
+            targetTermHeading = Math.atan2(scratchEndTangent.y, scratchEndTangent.x);
+        } else if (seg.headingMode == HeadingController.HeadingMode.TARGET_LOCK) {
+            double dxLock = seg.targetLockPoint.x - currentPose.x;
+            double dyLock = seg.targetLockPoint.y - currentPose.y;
+            if (dxLock * dxLock + dyLock * dyLock > 1.0e-4) {
+                targetTermHeading = Math.atan2(dyLock, dxLock);
+            } else {
+                targetTermHeading = currentPose.heading;
+            }
+        } else {
+            targetTermHeading = seg.endHeadingRad;
+        }
+
+        double cosH = Math.cos(currentPose.heading);
+        double sinH = Math.sin(currentPose.heading);
+        double exB = dxEnd * cosH + dyEnd * sinH;
+        double eyB = -dxEnd * sinH + dyEnd * cosH;
+        double eHead = MathUtil.angleDiffRad(targetTermHeading, currentPose.heading);
+
+        double vxM = (hasMeasured && Double.isFinite(measuredRobotSpeeds.vx)) ? measuredRobotSpeeds.vx : 0.0;
+        double vyM = (hasMeasured && Double.isFinite(measuredRobotSpeeds.vy)) ? measuredRobotSpeeds.vy : 0.0;
+        double wM = measuredOmega;
+
+        double maxIntPos = (constraints.kITerminalPos > 1.0e-9)
+                ? (Math.max(0.0, constraints.maxTerminalIntegralVelMPerS) / constraints.kITerminalPos)
+                : 0.0;
+        double maxIntHead = (constraints.kITerminalHeading > 1.0e-9)
+                ? (Math.max(0.0, constraints.maxTerminalIntegralOmegaRadPerSec) / constraints.kITerminalHeading)
+                : 0.0;
+        intExBody = updateBoundedIntegral(
+                intExBody,
+                exB,
+                constraints.terminalIntegralWindowM,
+                0.25 * constraints.positionToleranceM,
+                maxIntPos,
+                dt);
+        intEyBody = updateBoundedIntegral(
+                intEyBody,
+                eyB,
+                constraints.terminalIntegralWindowM,
+                0.25 * constraints.positionToleranceM,
+                maxIntPos,
+                dt);
+        intEHead = updateBoundedIntegral(
+                intEHead,
+                eHead,
+                constraints.terminalIntegralWindowRad,
+                0.25 * constraints.headingToleranceRad,
+                maxIntHead,
+                dt);
+
+        double aTerm = Math.max(constraints.maxDecelMPerS2, 1.0e-3);
+        curve.unitTangentInto(1.0, scratchEndTangent);
+        double axEndBx = scratchEndTangent.x * cosH + scratchEndTangent.y * sinH;
+        double axEndBy = -scratchEndTangent.x * sinH + scratchEndTangent.y * cosH;
+        double sAlong = exB * axEndBx + eyB * axEndBy;
+        double vAlong = vxM * axEndBx + vyM * axEndBy;
+
+        if (!termProfileInitialized) {
+            if (terminalFullAuthorityLatched) {
+                termProfileInitialized = true;
+                termRefDistM = Math.max(0.0, sAlong);
+                termRefVelMPerS = Math.max(0.0, vAlong);
+                double effectiveStopDist = Math.max(
+                        0.02,
+                        termRefDistM - TERMINAL_SENSOR_DELAY_COMP_SEC * termRefVelMPerS);
+                if (termRefVelMPerS > 0.45 && termRefDistM > 0.04) {
+                    double neededDecel = (termRefVelMPerS * termRefVelMPerS) / (2.0 * effectiveStopDist);
+                    if (neededDecel >= 0.45 * aTerm) {
+                        termRefDecelMPerS2 = MathUtil.clamp(neededDecel, 0.45 * aTerm, 0.96 * aTerm);
+                    } else {
+                        termRefDecelMPerS2 = 0.0;
+                    }
                 } else {
-                    active = false;
-                    finished = true;
-                    outRobotSpeeds.clear();
-                    return;
+                    termRefDecelMPerS2 = 0.0;
+                }
+            }
+        } else if (termRefDecelMPerS2 > 0.0 && dt > 0.0) {
+            if (sAlong <= 0.0 || termRefVelMPerS <= 0.0) {
+                termRefVelMPerS = 0.0;
+                termRefDistM = 0.0;
+                termRefDecelMPerS2 = 0.0;
+            } else {
+                double prevVel = termRefVelMPerS;
+                termRefVelMPerS = Math.max(0.0, termRefVelMPerS - termRefDecelMPerS2 * dt);
+                termRefDistM = Math.max(0.0, termRefDistM - 0.5 * (prevVel + termRefVelMPerS) * dt);
+                if (termRefVelMPerS <= 0.0 || termRefDistM <= 0.0) {
+                    termRefVelMPerS = 0.0;
+                    termRefDistM = 0.0;
+                    termRefDecelMPerS2 = 0.0;
                 }
             }
         }
 
-        scratchFieldSpeeds.set(fvx, fvy, omegaCmd);
-        scratchFieldSpeeds.fieldToRobotInto(currentPose.heading, outRobotSpeeds);
+        double vFfAlong = 0.0;
+        double refExB = 0.0;
+        double refEyB = 0.0;
+        double refVxB = 0.0;
+        double refVyB = 0.0;
+        if (termRefDecelMPerS2 > 0.0 && termRefVelMPerS > 0.0) {
+            double vFuture = Math.max(0.0, termRefVelMPerS - termRefDecelMPerS2 * TERMINAL_ACTUATOR_LEAD_SEC);
+            double decelLead = (vFuture > 0.0)
+                    ? termRefDecelMPerS2 * TERMINAL_MOTOR_LAG_LEAD_SEC * MathUtil.clamp(vFuture / 0.09, 0.0, 1.0)
+                    : 0.0;
+            vFfAlong = Math.max(-0.45, vFuture - decelLead);
+            refExB = termRefDistM * axEndBx;
+            refEyB = termRefDistM * axEndBy;
+            refVxB = termRefVelMPerS * axEndBx;
+            refVyB = termRefVelMPerS * axEndBy;
+        }
+
+        // Unified 2-DOF SE(2) terminal PIDF with genuine active reverse-plugging damping (-kD * v_meas)
+        double vxPidB = vFfAlong * axEndBx
+                + constraints.kPTerminalPosX * (exB - refExB)
+                + constraints.kITerminalPos * intExBody
+                - constraints.kDTerminalPosX * (vxM - refVxB);
+        double vyPidB = vFfAlong * axEndBy
+                + constraints.kPTerminalPosY * (eyB - refEyB)
+                + constraints.kITerminalPos * intEyBody
+                - constraints.kDTerminalPosY * (vyM - refVyB);
+        double omegaPid = constraints.kPTerminalHeading * eHead
+                + constraints.kITerminalHeading * intEHead
+                - constraints.kDTerminalHeading * wM;
+
+        double curvSpeedCap = (Math.abs(kappa) > 1.0e-5)
+                ? Math.sqrt(Math.max(constraints.maxLateralAccelMPerS2, 1.0e-3) / Math.abs(kappa))
+                : constraints.maxVelMPerS;
+        double maxTermSpeed = Math.min(constraints.maxVelMPerS, Math.max(1.40, curvSpeedCap));
+        double pidSpeedMag = Math.hypot(vxPidB, vyPidB);
+        if (pidSpeedMag > maxTermSpeed && pidSpeedMag > MathUtil.EPSILON) {
+            double s = maxTermSpeed / pidSpeedMag;
+            vxPidB *= s;
+            vyPidB *= s;
+        }
+        omegaPid = MathUtil.clamp(omegaPid, -constraints.maxOmegaRadPerSec, constraints.maxOmegaRadPerSec);
+
+        double oneMinusBeta = 1.0 - beta;
+        double vxCmdB = oneMinusBeta * scratchGvfRobotSpeeds.vx + beta * vxPidB;
+        double vyCmdB = oneMinusBeta * scratchGvfRobotSpeeds.vy + beta * vyPidB;
+        double omegaCmdB = oneMinusBeta * scratchGvfRobotSpeeds.omega + beta * omegaPid;
+
+        this.commandedSpeedMPerS = Math.hypot(vxCmdB, vyCmdB);
+        if (beta >= 0.5) {
+            this.lastHeadingErrorRad = eHead;
+        }
+
+        boolean linVelOk = !hasMeasured
+                || (Double.isFinite(measuredLinearSpeed) && measuredLinearSpeed <= constraints.settleVelocityMPerS);
+        boolean angVelOk = !hasMeasured || (Math.abs(wM) <= MAX_SETTLE_OMEGA_RAD_PER_SEC);
+        double headingErrorAbs = Math.abs(eHead);
+        boolean inDwellGate = (distToEnd <= constraints.positionToleranceM)
+                && (headingErrorAbs <= constraints.headingToleranceRad)
+                && linVelOk
+                && angVelOk;
+        if (inDwellGate) {
+            settleDwellElapsedSec += dt;
+        } else {
+            settleDwellElapsedSec = 0.0;
+        }
+        double reqDwell = Math.max(0.0, constraints.settleDwellSec);
+        boolean settledNormally = inDwellGate && (settleDwellElapsedSec >= reqDwell - 1.0e-9);
+
+        double evalMeasuredSpeed = (hasMeasured && Double.isFinite(measuredLinearSpeed))
+                ? measuredLinearSpeed
+                : commandedSpeedMPerS;
+        double timeoutPosScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.50 : 1.75;
+        double timeoutHeadingScale = (evalMeasuredSpeed <= constraints.settleVelocityMPerS) ? 2.00 : 1.75;
+        boolean settledByTimeout = terminalHoldElapsedSec >= terminalSettleTimeoutSec
+                && distToEnd <= timeoutPosScale * constraints.positionToleranceM
+                && headingErrorAbs <= timeoutHeadingScale * constraints.headingToleranceRad;
+
+        if (settledNormally || settledByTimeout) {
+            seg.evaluateTriggers(1.0, 0.0, scheduler);
+            if (currentSegmentIndex + 1 < activeChain.size()) {
+                currentSegmentIndex++;
+                currentT = 0.0;
+                commandedSpeedMPerS = 0.0;
+                resetTerminalState();
+                outRobotSpeeds.clear();
+                return;
+            } else {
+                active = false;
+                finished = true;
+                commandedSpeedMPerS = 0.0;
+                resetTerminalState();
+                outRobotSpeeds.clear();
+                return;
+            }
+        }
+
+        outRobotSpeeds.set(vxCmdB, vyCmdB, omegaCmdB);
+    }
+
+    private static double updateBoundedIntegral(
+            double integral,
+            double err,
+            double window,
+            double deadband,
+            double maxAbsIntegral,
+            double dt) {
+        if (window <= 0.0 || maxAbsIntegral <= 0.0) {
+            return 0.0;
+        }
+        if (Math.abs(err) > window || integral * err < 0.0) {
+            return 0.0;
+        }
+        if (Math.abs(err) <= deadband || dt <= 0.0) {
+            return MathUtil.clamp(integral, -maxAbsIntegral, maxAbsIntegral);
+        }
+        return MathUtil.clamp(integral + err * dt, -maxAbsIntegral, maxAbsIntegral);
     }
 
     /**
@@ -440,6 +726,15 @@ public final class KodiPursuitFollower {
      * @return signed heading error in radians
      */
     public double getLastHeadingErrorRad() {
-        return headingController.getLastHeadingErrorRad();
+        return lastHeadingErrorRad;
+    }
+
+    /**
+     * Returns the accumulated continuous in-tolerance terminal dwell duration in seconds.
+     *
+     * @return current terminal settle dwell time in seconds
+     */
+    public double getSettleDwellElapsedSec() {
+        return settleDwellElapsedSec;
     }
 }
