@@ -4,23 +4,28 @@ import org.kodikas.ftclib.ballistics.SotmSolver;
 import org.kodikas.ftclib.math.MathUtil;
 
 /**
- * Pure-JVM 3-heading optical/laser sightline triangulator for calibrating turret yaw geometry.
+ * Pure-JVM multi-distance, dual-approach Variable Projection (VarPro) optical/laser sightline
+ * triangulator for calibrating 5-parameter turret azimuth geometry and gear-train backlash
+ * (Stage 6 of the metrology order-of-operations pipeline).
  *
- * <p>Given 3 (or more) observations \((\theta_{\text{robot},i}, u_{\text{pwm},i})\) where the robot
+ * <p>Given observations \((\theta_{\text{robot},i}, u_{\text{pwm},i}, D_i, s_i)\) where the robot
  * rotates in place at distance \(D_i\) from a fixed target marker and aims the turret centerline
- * sight at the marker, solves the planar triangulation model:</p>
+ * sight at the marker with final approach direction sign \(s_i \in \{-1, 0, +1\}\), solves the
+ * planar sightline triangulation model:</p>
  * \[
- *   \psi_{\text{rel},i}(x_{\text{turret}}) = \operatorname{atan2}(-D_i \sin\theta_i,\ D_i \cos\theta_i - x_{\text{turret}})
- *   = k_{\text{rad/pwm}} \cdot (u_{\text{pwm},i} - u_{\text{center}})
+ *   \psi_i(x_t, y_t) = \operatorname{atan2}(-D_i \sin\theta_i - y_t,\ D_i \cos\theta_i - x_t)
+ *   = k_{\text{rad/pwm}} \cdot (u_{\text{pwm},i} - u_{\text{center}}) - s_i\,\delta\psi_{\text{bl}}
  * \]
- * <p>Recovering:</p>
- * <ol>
- *   <li>{@code centerPwm} (\(u_{\text{center}}\) corresponding to \(0.0^\circ\) {@code +X} centerline),</li>
- *   <li>{@code effectiveRadPerPwm} (\(k_{\text{rad/pwm}}\)) and {@code measuredGearRatio}
- *       (verifying the \(2.75:1\) gear reduction across \(350^\circ / 2.75 = \pm 63.64^\circ\) physical travel),</li>
- *   <li>{@code turretOffsetXMeters} (\(x_{\text{turret}}\) longitudinal pivot offset along the robot centerline,
- *       solved directly from sightline intersection without rear hood servo overhang coupling).</li>
- * </ol>
+ * <p>Automatically detects parameter observability from the recorded dataset:</p>
+ * <ul>
+ *   <li>Solves gear-train half-backlash \(\delta\psi_{\text{bl}} \ge 0\) via an inner \(3 \times 3\)
+ *       linear least-squares projection (with exact KKT active-set clamping to \(2 \times 2\) OLS
+ *       when \(\delta\psi_{\text{bl}} \le 0\)) only when dual approach directions (\(+1\) and \(-1\))
+ *       are both present.</li>
+ *   <li>Solves 2D pivot coordinates \((x_t, y_t)\) when multi-distance spread (\(&gt; 0.20\text{ m}\))
+ *       or {@code solvePivotOffsetY} is active; otherwise solves 1D \(x_t\) (when
+ *       {@code solvePivotOffsetX} is enabled) or uses fixed CAD pivot offsets.</li>
+ * </ul>
  */
 public final class TurretAimCalibrator {
 
@@ -39,8 +44,17 @@ public final class TurretAimCalibrator {
         /** Solved physical hard-stop half-angle in degrees (e.g., +/-63.64 deg). */
         public double physicalHardStopDeg = SotmSolver.DEFAULT_PHYSICAL_HARD_STOP_DEG;
 
-        /** Solved longitudinal turret pivot offset from robot rotation center (+X forward, meters). */
+        /** Solved longitudinal turret pivot offset from robot origin (+X forward, meters). */
         public double turretOffsetXMeters = 0.0;
+
+        /** Solved lateral turret pivot offset from robot origin (+Y left, meters). */
+        public double turretOffsetYMeters = 0.0;
+
+        /** Solved mechanical gear-train half-backlash deadband in radians (>= 0). */
+        public double backlashHalfAngleRad = 0.0;
+
+        /** Solved full peak-to-peak mechanical gear-train backlash (2 * halfAngle) in degrees. */
+        public double fullBacklashDeg = 0.0;
 
         /** Coefficient of determination R^2 of the angular fit. */
         public double r2Fit = 0.0;
@@ -48,7 +62,7 @@ public final class TurretAimCalibrator {
         /** Root-mean-square angular residual in radians. */
         public double rmsErrorRad = 0.0;
 
-        /** True if the calibration converged with R^2 > 0.999 and physically valid gear ratio. */
+        /** True if the calibration converged with R^2 > 0.999, valid gear ratio, and backlash <= 1.5 deg. */
         public boolean valid = false;
     }
 
@@ -58,27 +72,45 @@ public final class TurretAimCalibrator {
     /** Minimum required sightline observations (3 headings). */
     public static final int MIN_OBSERVATIONS = 3;
 
-    /** Minimum observation count required for automatic 3-parameter multi-distance pivot offset solving. */
+    /** Minimum observation count required for automatic multi-distance pivot offset solving. */
     public static final int MIN_MULTI_DISTANCE_OBSERVATIONS = 4;
 
-    /** Minimum distance spread (meters) required for automatic 3-parameter multi-distance pivot offset solving. */
+    /** Minimum distance spread (meters) required for automatic multi-distance pivot offset solving. */
     public static final double MIN_MULTI_DISTANCE_SPREAD_M = 0.20;
+
+    /** Maximum allowed full mechanical backlash (2 * delta_psi_bl) in degrees before re-meshing gears. */
+    public static final double MAX_FULL_BACKLASH_DEG = 1.50;
+
+    private static final double MIN_SEARCH_X_M = -0.30;
+    private static final double MAX_SEARCH_X_M = 0.30;
+    private static final double MIN_SEARCH_Y_M = -0.18;
+    private static final double MAX_SEARCH_Y_M = 0.18;
+    private static final double INV_PHI = 0.6180339887498949;
+    private static final double INV_SQRT2 = 0.7071067811865475;
 
     private final double[] robotHeadingsRad = new double[MAX_OBSERVATIONS];
     private final double[] servoPwms = new double[MAX_OBSERVATIONS];
     private final double[] targetDistancesMeters = new double[MAX_OBSERVATIONS];
+    private final int[] approachSigns = new int[MAX_OBSERVATIONS];
     private final double[] scratchAnglesRad = new double[MAX_OBSERVATIONS];
     private final double[] scratchOls3 = new double[3];
+    private final double[] scratchMat9 = new double[9];
+    private final double[] scratchRhs3 = new double[3];
+    private final double[] scratchSol3 = new double[3];
+    private final double[] innerFit4 = new double[4];
+    private final double[] bestXY2 = new double[2];
 
     private int observationCount = 0;
     private double programmedServoMaxDeg = SotmSolver.DEFAULT_SERVO_MAX_DEG;
     private double nominalGearRatio = SotmSolver.DEFAULT_GEAR_RATIO;
     private double fixedTurretOffsetXMeters = -0.055;
+    private double fixedTurretOffsetYMeters = 0.0;
     private boolean solvePivotOffsetX = false;
+    private boolean solvePivotOffsetY = false;
 
     private final TurretCalibrationResult result = new TurretCalibrationResult();
 
-    /** Constructs a pre-allocated 3-heading turret sight triangulator. */
+    /** Constructs a pre-allocated zero-allocation turret sight triangulator. */
     public TurretAimCalibrator() {
     }
 
@@ -88,20 +120,42 @@ public final class TurretAimCalibrator {
         result.valid = false;
         result.r2Fit = 0.0;
         result.rmsErrorRad = 0.0;
+        result.backlashHalfAngleRad = 0.0;
+        result.fullBacklashDeg = 0.0;
     }
 
     /**
-     * Records a sightline observation at a known target marker distance \(D\).
+     * Records a sightline observation at a known target marker distance \(D\) without directional
+     * backlash tagging ({@code approachDirectionSign = 0}).
      *
      * @param robotHeadingRad      measured robot heading in radians (+CCW, 0 = facing marker directly)
      * @param servoPwmNormalized   turret servo normalized command in {@code [0.0, 1.0]} when aimed at marker
-     * @param targetDistanceMeters distance from robot center of rotation to the fixed marker in meters
+     * @param targetDistanceMeters distance from robot origin to the fixed marker in meters
      * @return {@code true} if the observation was recorded
      */
     public boolean recordObservation(
             double robotHeadingRad,
             double servoPwmNormalized,
             double targetDistanceMeters) {
+        return recordObservation(robotHeadingRad, servoPwmNormalized, targetDistanceMeters, 0);
+    }
+
+    /**
+     * Records a sightline observation at target marker distance \(D\) with final turret jog
+     * approach direction sign \(s_i \in \{-1, 0, +1\}\).
+     *
+     * @param robotHeadingRad       measured robot heading in radians (+CCW, 0 = facing marker directly)
+     * @param servoPwmNormalized    turret servo normalized command in {@code [0.0, 1.0]} when aimed at marker
+     * @param targetDistanceMeters  distance from robot origin to the fixed marker in meters
+     * @param approachDirectionSign {@code +1} if aligned moving CCW (+psi), {@code -1} if aligned moving CW (-psi),
+     *                              or {@code 0} if unrecorded
+     * @return {@code true} if the observation was recorded
+     */
+    public boolean recordObservation(
+            double robotHeadingRad,
+            double servoPwmNormalized,
+            double targetDistanceMeters,
+            int approachDirectionSign) {
         if (observationCount >= MAX_OBSERVATIONS) {
             return false;
         }
@@ -111,9 +165,11 @@ public final class TurretAimCalibrator {
                 || targetDistanceMeters <= 0.10) {
             return false;
         }
+        int normSign = approachDirectionSign > 0 ? 1 : (approachDirectionSign < 0 ? -1 : 0);
         robotHeadingsRad[observationCount] = robotHeadingRad;
         servoPwms[observationCount] = servoPwmNormalized;
         targetDistancesMeters[observationCount] = targetDistanceMeters;
+        approachSigns[observationCount] = normSign;
         observationCount++;
         return true;
     }
@@ -121,7 +177,7 @@ public final class TurretAimCalibrator {
     /**
      * Convenience method to record and solve a 3-heading calibration at a fixed marker distance \(D\).
      *
-     * @param targetDistanceMeters distance from robot rotation center to fixed marker in meters
+     * @param targetDistanceMeters distance from robot origin to fixed marker in meters
      * @param theta0Rad            first robot heading in radians (e.g., 0.0 rad centerline)
      * @param pwm0                 first turret servo normalized PWM
      * @param theta1Rad            second robot heading in radians
@@ -146,8 +202,9 @@ public final class TurretAimCalibrator {
     }
 
     /**
-     * Solves for {@code centerPwm}, {@code effectiveRadPerPwm}, {@code measuredGearRatio}, and
-     * {@code turretOffsetXMeters} from the recorded sightline observations.
+     * Solves for {@code centerPwm}, {@code effectiveRadPerPwm}, {@code measuredGearRatio},
+     * {@code turretOffsetXMeters}, {@code turretOffsetYMeters}, and {@code backlashHalfAngleRad}
+     * via Variable Projection over the recorded sightline observations.
      *
      * @return pre-allocated {@link TurretCalibrationResult}
      */
@@ -157,68 +214,35 @@ public final class TurretAimCalibrator {
             return result;
         }
 
-        double solvedOffsetX;
-        boolean shouldSolveOffset = solvePivotOffsetX || hasMultiDistanceSpread();
-        if (!shouldSolveOffset) {
-            solvedOffsetX = fixedTurretOffsetXMeters;
-        } else {
-            double minX = -0.30;
-            double maxX = 0.30;
-            int gridSteps = 120;
-            double bestX = fixedTurretOffsetXMeters;
-            double bestCost = Double.POSITIVE_INFINITY;
-            double worstCost = 0.0;
+        boolean multiDist = hasMultiDistanceSpread();
+        boolean useBacklash = hasDualApproachSigns() && observationCount >= 4;
+        int linParams = useBacklash ? 3 : 2;
 
-            for (int i = 0; i <= gridSteps; i++) {
-                double candidateX = minX + (maxX - minX) * ((double) i / gridSteps);
-                double cost = evaluateCandidateCost(candidateX);
-                if (cost < bestCost) {
-                    bestCost = cost;
-                    bestX = candidateX;
-                }
-                if (cost > worstCost) {
-                    worstCost = cost;
-                }
-            }
+        boolean canSolve2D = (multiDist || (solvePivotOffsetX && solvePivotOffsetY))
+                && (observationCount >= linParams + 2);
+        boolean canSolve1DX = !canSolve2D && (solvePivotOffsetX || multiDist)
+                && (observationCount >= linParams + 1);
+        boolean canSolve1DY = !canSolve2D && !canSolve1DX && solvePivotOffsetY
+                && (observationCount >= linParams + 1);
 
-            if (worstCost - bestCost < 1.0e-8) {
-                solvedOffsetX = fixedTurretOffsetXMeters;
-            } else {
-                double step = (maxX - minX) / gridSteps;
-                double left = Math.max(minX, bestX - step);
-                double right = Math.min(maxX, bestX + step);
-                double invPhi = 0.6180339887498949;
+        double solvedOffsetX = fixedTurretOffsetXMeters;
+        double solvedOffsetY = fixedTurretOffsetYMeters;
 
-                double x1 = right - invPhi * (right - left);
-                double x2 = left + invPhi * (right - left);
-                double f1 = evaluateCandidateCost(x1);
-                double f2 = evaluateCandidateCost(x2);
-
-                for (int iter = 0; iter < 40; iter++) {
-                    if (f1 < f2) {
-                        right = x2;
-                        x2 = x1;
-                        f2 = f1;
-                        x1 = right - invPhi * (right - left);
-                        f1 = evaluateCandidateCost(x1);
-                    } else {
-                        left = x1;
-                        x1 = x2;
-                        f1 = f2;
-                        x2 = left + invPhi * (right - left);
-                        f2 = evaluateCandidateCost(x2);
-                    }
-                }
-                solvedOffsetX = 0.5 * (left + right);
-            }
+        if (canSolve2D) {
+            solveOuter2DVarPro(useBacklash);
+            solvedOffsetX = bestXY2[0];
+            solvedOffsetY = bestXY2[1];
+        } else if (canSolve1DX) {
+            solvedOffsetX = solveOuter1DXVarPro(fixedTurretOffsetYMeters, useBacklash);
+        } else if (canSolve1DY) {
+            solvedOffsetY = solveOuter1DYVarPro(fixedTurretOffsetXMeters, useBacklash);
         }
 
-        populateAnglesForOffset(solvedOffsetX);
-        MathUtil.olsLinearInto(servoPwms, scratchAnglesRad, observationCount, scratchOls3);
-
-        double slopeRadPerPwm = scratchOls3[0];
-        double interceptRad = scratchOls3[1];
-        double r2 = scratchOls3[2];
+        evaluateCandidateLinearFit(solvedOffsetX, solvedOffsetY, useBacklash);
+        double slopeRadPerPwm = innerFit4[0];
+        double interceptRad = innerFit4[1];
+        double backlashHalfRad = innerFit4[2];
+        double sse = innerFit4[3];
 
         if (Math.abs(slopeRadPerPwm) < 1.0e-6) {
             result.valid = false;
@@ -229,26 +253,248 @@ public final class TurretAimCalibrator {
         double absSpanRad = Math.abs(slopeRadPerPwm);
         double measuredRatio = Math.toRadians(programmedServoMaxDeg) / absSpanRad;
         double hardStopDeg = 0.5 * Math.toDegrees(absSpanRad);
+        double fullBacklashDeg = Math.toDegrees(2.0 * backlashHalfRad);
 
-        double sumSqErr = 0.0;
+        double meanAngle = 0.0;
         for (int i = 0; i < observationCount; i++) {
-            double pred = slopeRadPerPwm * (servoPwms[i] - centerPwm);
-            double err = scratchAnglesRad[i] - pred;
-            sumSqErr += err * err;
+            meanAngle += scratchAnglesRad[i];
         }
-        double rmsErr = Math.sqrt(sumSqErr / observationCount);
+        meanAngle /= observationCount;
+        double ssTot = 0.0;
+        for (int i = 0; i < observationCount; i++) {
+            double da = scratchAnglesRad[i] - meanAngle;
+            ssTot += da * da;
+        }
+        double r2;
+        if (ssTot <= MathUtil.EPSILON) {
+            r2 = sse <= MathUtil.EPSILON ? 1.0 : 0.0;
+        } else {
+            r2 = MathUtil.clamp(1.0 - (sse / ssTot), 0.0, 1.0);
+        }
+        double rmsErr = Math.sqrt(sse / observationCount);
 
         result.centerPwm = centerPwm;
         result.effectiveRadPerPwm = slopeRadPerPwm;
         result.measuredGearRatio = measuredRatio;
         result.physicalHardStopDeg = hardStopDeg;
         result.turretOffsetXMeters = solvedOffsetX;
+        result.turretOffsetYMeters = solvedOffsetY;
+        result.backlashHalfAngleRad = backlashHalfRad;
+        result.fullBacklashDeg = fullBacklashDeg;
         result.r2Fit = r2;
         result.rmsErrorRad = rmsErr;
         result.valid = (r2 > 0.999)
                 && (centerPwm >= 0.25 && centerPwm <= 0.75)
-                && (measuredRatio >= 1.5 && measuredRatio <= 4.5);
+                && (measuredRatio >= 1.5 && measuredRatio <= 4.5)
+                && (fullBacklashDeg <= MAX_FULL_BACKLASH_DEG);
         return result;
+    }
+
+    private double solveOuter1DXVarPro(double fixedY, boolean useBacklash) {
+        int gridSteps = 120;
+        double bestX = fixedTurretOffsetXMeters;
+        double bestCost = Double.POSITIVE_INFINITY;
+        double worstCost = 0.0;
+
+        for (int i = 0; i <= gridSteps; i++) {
+            double candidateX = MIN_SEARCH_X_M
+                    + (MAX_SEARCH_X_M - MIN_SEARCH_X_M) * ((double) i / gridSteps);
+            double cost = evaluateCandidateCost(candidateX, fixedY, useBacklash);
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestX = candidateX;
+            }
+            if (cost > worstCost) {
+                worstCost = cost;
+            }
+        }
+
+        if (worstCost - bestCost < 1.0e-10) {
+            return fixedTurretOffsetXMeters;
+        }
+
+        double step = (MAX_SEARCH_X_M - MIN_SEARCH_X_M) / gridSteps;
+        return goldenSectionLineSearch(
+                bestX, fixedY, 1.0, 0.0, -step, step, useBacklash, true);
+    }
+
+    private double solveOuter1DYVarPro(double fixedX, boolean useBacklash) {
+        int gridSteps = 100;
+        double bestY = fixedTurretOffsetYMeters;
+        double bestCost = Double.POSITIVE_INFINITY;
+        double worstCost = 0.0;
+
+        for (int i = 0; i <= gridSteps; i++) {
+            double candidateY = MIN_SEARCH_Y_M
+                    + (MAX_SEARCH_Y_M - MIN_SEARCH_Y_M) * ((double) i / gridSteps);
+            double cost = evaluateCandidateCost(fixedX, candidateY, useBacklash);
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestY = candidateY;
+            }
+            if (cost > worstCost) {
+                worstCost = cost;
+            }
+        }
+
+        if (worstCost - bestCost < 1.0e-10) {
+            return fixedTurretOffsetYMeters;
+        }
+
+        double step = (MAX_SEARCH_Y_M - MIN_SEARCH_Y_M) / gridSteps;
+        return goldenSectionLineSearch(
+                fixedX, bestY, 0.0, 1.0, -step, step, useBacklash, false);
+    }
+
+    private void solveOuter2DVarPro(boolean useBacklash) {
+        int gridX = 30;
+        int gridY = 24;
+        double bestX = fixedTurretOffsetXMeters;
+        double bestY = fixedTurretOffsetYMeters;
+        double bestCost = evaluateCandidateCost(bestX, bestY, useBacklash);
+        double worstCost = bestCost;
+
+        for (int ix = 0; ix <= gridX; ix++) {
+            double cx = MIN_SEARCH_X_M + (MAX_SEARCH_X_M - MIN_SEARCH_X_M) * ((double) ix / gridX);
+            for (int iy = 0; iy <= gridY; iy++) {
+                double cy = MIN_SEARCH_Y_M + (MAX_SEARCH_Y_M - MIN_SEARCH_Y_M) * ((double) iy / gridY);
+                double cost = evaluateCandidateCost(cx, cy, useBacklash);
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestX = cx;
+                    bestY = cy;
+                }
+                if (cost > worstCost) {
+                    worstCost = cost;
+                }
+            }
+        }
+
+        if (worstCost - bestCost < 1.0e-10) {
+            bestXY2[0] = fixedTurretOffsetXMeters;
+            bestXY2[1] = fixedTurretOffsetYMeters;
+            return;
+        }
+
+        double rx = (MAX_SEARCH_X_M - MIN_SEARCH_X_M) / gridX;
+        double ry = (MAX_SEARCH_Y_M - MIN_SEARCH_Y_M) / gridY;
+
+        for (int level = 0; level < 14; level++) {
+            double centerX = bestX;
+            double centerY = bestY;
+            for (int ix = -2; ix <= 2; ix++) {
+                double cx = MathUtil.clamp(centerX + 0.5 * ix * rx, MIN_SEARCH_X_M, MAX_SEARCH_X_M);
+                for (int iy = -2; iy <= 2; iy++) {
+                    double cy = MathUtil.clamp(centerY + 0.5 * iy * ry, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M);
+                    double cost = evaluateCandidateCost(cx, cy, useBacklash);
+                    if (cost < bestCost) {
+                        bestCost = cost;
+                        bestX = cx;
+                        bestY = cy;
+                    }
+                }
+            }
+            rx *= 0.55;
+            ry *= 0.55;
+        }
+
+        double polishRadius = 2.0e-3;
+        for (int pass = 0; pass < 6; pass++) {
+            double tX = goldenSectionDisplacement(
+                    bestX, bestY, 1.0, 0.0, -polishRadius, polishRadius, useBacklash);
+            bestX = MathUtil.clamp(bestX + tX, MIN_SEARCH_X_M, MAX_SEARCH_X_M);
+
+            double tY = goldenSectionDisplacement(
+                    bestX, bestY, 0.0, 1.0, -polishRadius, polishRadius, useBacklash);
+            bestY = MathUtil.clamp(bestY + tY, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M);
+
+            double tD1 = goldenSectionDisplacement(
+                    bestX, bestY, INV_SQRT2, INV_SQRT2, -polishRadius, polishRadius, useBacklash);
+            bestX = MathUtil.clamp(bestX + INV_SQRT2 * tD1, MIN_SEARCH_X_M, MAX_SEARCH_X_M);
+            bestY = MathUtil.clamp(bestY + INV_SQRT2 * tD1, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M);
+
+            double tD2 = goldenSectionDisplacement(
+                    bestX, bestY, INV_SQRT2, -INV_SQRT2, -polishRadius, polishRadius, useBacklash);
+            bestX = MathUtil.clamp(bestX + INV_SQRT2 * tD2, MIN_SEARCH_X_M, MAX_SEARCH_X_M);
+            bestY = MathUtil.clamp(bestY - INV_SQRT2 * tD2, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M);
+
+            polishRadius *= 0.45;
+        }
+
+        bestXY2[0] = bestX;
+        bestXY2[1] = bestY;
+    }
+
+    private double goldenSectionLineSearch(
+            double baseX,
+            double baseY,
+            double dirX,
+            double dirY,
+            double minT,
+            double maxT,
+            boolean useBacklash,
+            boolean returnX) {
+        double bestT = goldenSectionDisplacement(baseX, baseY, dirX, dirY, minT, maxT, useBacklash);
+        if (returnX) {
+            return MathUtil.clamp(baseX + dirX * bestT, MIN_SEARCH_X_M, MAX_SEARCH_X_M);
+        }
+        return MathUtil.clamp(baseY + dirY * bestT, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M);
+    }
+
+    private double goldenSectionDisplacement(
+            double baseX,
+            double baseY,
+            double dirX,
+            double dirY,
+            double left,
+            double right,
+            boolean useBacklash) {
+        double t1 = right - INV_PHI * (right - left);
+        double t2 = left + INV_PHI * (right - left);
+        double f1 = evaluateCandidateCost(
+                MathUtil.clamp(baseX + dirX * t1, MIN_SEARCH_X_M, MAX_SEARCH_X_M),
+                MathUtil.clamp(baseY + dirY * t1, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M),
+                useBacklash);
+        double f2 = evaluateCandidateCost(
+                MathUtil.clamp(baseX + dirX * t2, MIN_SEARCH_X_M, MAX_SEARCH_X_M),
+                MathUtil.clamp(baseY + dirY * t2, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M),
+                useBacklash);
+
+        for (int iter = 0; iter < 42; iter++) {
+            if (f1 < f2) {
+                right = t2;
+                t2 = t1;
+                f2 = f1;
+                t1 = right - INV_PHI * (right - left);
+                f1 = evaluateCandidateCost(
+                        MathUtil.clamp(baseX + dirX * t1, MIN_SEARCH_X_M, MAX_SEARCH_X_M),
+                        MathUtil.clamp(baseY + dirY * t1, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M),
+                        useBacklash);
+            } else {
+                left = t1;
+                t1 = t2;
+                f1 = f2;
+                t2 = left + INV_PHI * (right - left);
+                f2 = evaluateCandidateCost(
+                        MathUtil.clamp(baseX + dirX * t2, MIN_SEARCH_X_M, MAX_SEARCH_X_M),
+                        MathUtil.clamp(baseY + dirY * t2, MIN_SEARCH_Y_M, MAX_SEARCH_Y_M),
+                        useBacklash);
+            }
+        }
+        return 0.5 * (left + right);
+    }
+
+    private boolean hasDualApproachSigns() {
+        boolean hasPos = false;
+        boolean hasNeg = false;
+        for (int i = 0; i < observationCount; i++) {
+            if (approachSigns[i] > 0) {
+                hasPos = true;
+            } else if (approachSigns[i] < 0) {
+                hasNeg = true;
+            }
+        }
+        return hasPos && hasNeg;
     }
 
     private boolean hasMultiDistanceSpread() {
@@ -269,29 +515,100 @@ public final class TurretAimCalibrator {
         return (maxD - minD) > MIN_MULTI_DISTANCE_SPREAD_M;
     }
 
-    private void populateAnglesForOffset(double candidateOffsetX) {
+    private void populateAnglesForOffset(double candidateOffsetX, double candidateOffsetY) {
         for (int i = 0; i < observationCount; i++) {
             double d = targetDistancesMeters[i];
             double theta = robotHeadingsRad[i];
             double localTargetX = d * Math.cos(theta) - candidateOffsetX;
-            double localTargetY = -d * Math.sin(theta);
+            double localTargetY = -d * Math.sin(theta) - candidateOffsetY;
             scratchAnglesRad[i] = Math.atan2(localTargetY, localTargetX);
         }
     }
 
-    private double evaluateCandidateCost(double candidateOffsetX) {
-        populateAnglesForOffset(candidateOffsetX);
+    private double evaluateCandidateCost(double candidateOffsetX, double candidateOffsetY, boolean useBacklash) {
+        evaluateCandidateLinearFit(candidateOffsetX, candidateOffsetY, useBacklash);
+        return innerFit4[3];
+    }
+
+    private void evaluateCandidateLinearFit(
+            double candidateOffsetX,
+            double candidateOffsetY,
+            boolean useBacklash) {
+        populateAnglesForOffset(candidateOffsetX, candidateOffsetY);
+
+        if (useBacklash) {
+            double sUU = 0.0;
+            double sU1 = 0.0;
+            double sUS = 0.0;
+            double s11 = observationCount;
+            double s1S = 0.0;
+            double sSS = 0.0;
+            double bU = 0.0;
+            double b1 = 0.0;
+            double bS = 0.0;
+
+            for (int i = 0; i < observationCount; i++) {
+                double u = servoPwms[i];
+                double s = approachSigns[i];
+                double y = scratchAnglesRad[i];
+                sUU += u * u;
+                sU1 += u;
+                sUS += u * s;
+                s1S += s;
+                sSS += s * s;
+                bU += u * y;
+                b1 += y;
+                bS += s * y;
+            }
+
+            scratchMat9[0] = sUU;
+            scratchMat9[1] = sU1;
+            scratchMat9[2] = sUS;
+            scratchMat9[3] = sU1;
+            scratchMat9[4] = s11;
+            scratchMat9[5] = s1S;
+            scratchMat9[6] = sUS;
+            scratchMat9[7] = s1S;
+            scratchMat9[8] = sSS;
+
+            scratchRhs3[0] = bU;
+            scratchRhs3[1] = b1;
+            scratchRhs3[2] = bS;
+
+            if (MathUtil.solve3x3Into(scratchMat9, scratchRhs3, scratchSol3)) {
+                double slope = scratchSol3[0];
+                double intercept = scratchSol3[1];
+                double backlashHalf = -scratchSol3[2];
+                if (backlashHalf >= 0.0 && Math.abs(slope) > 1.0e-9) {
+                    double sse = 0.0;
+                    for (int i = 0; i < observationCount; i++) {
+                        double pred = slope * servoPwms[i] + intercept
+                                - approachSigns[i] * backlashHalf;
+                        double err = scratchAnglesRad[i] - pred;
+                        sse += err * err;
+                    }
+                    innerFit4[0] = slope;
+                    innerFit4[1] = intercept;
+                    innerFit4[2] = backlashHalf;
+                    innerFit4[3] = sse;
+                    return;
+                }
+            }
+        }
+
         MathUtil.olsLinearInto(servoPwms, scratchAnglesRad, observationCount, scratchOls3);
         double slope = scratchOls3[0];
         double intercept = scratchOls3[1];
-
         double sse = 0.0;
         for (int i = 0; i < observationCount; i++) {
             double pred = slope * servoPwms[i] + intercept;
             double err = scratchAnglesRad[i] - pred;
             sse += err * err;
         }
-        return sse;
+        innerFit4[0] = slope;
+        innerFit4[1] = intercept;
+        innerFit4[2] = 0.0;
+        innerFit4[3] = sse;
     }
 
     public void setFixedTurretOffsetXMeters(double offsetXM) {
@@ -304,12 +621,30 @@ public final class TurretAimCalibrator {
         return fixedTurretOffsetXMeters;
     }
 
+    public void setFixedTurretOffsetYMeters(double offsetYM) {
+        if (Double.isFinite(offsetYM)) {
+            this.fixedTurretOffsetYMeters = MathUtil.clamp(offsetYM, -0.25, 0.25);
+        }
+    }
+
+    public double getFixedTurretOffsetYMeters() {
+        return fixedTurretOffsetYMeters;
+    }
+
     public void setSolvePivotOffsetX(boolean solveOffset) {
         this.solvePivotOffsetX = solveOffset;
     }
 
     public boolean isSolvePivotOffsetX() {
         return solvePivotOffsetX;
+    }
+
+    public void setSolvePivotOffsetY(boolean solveOffset) {
+        this.solvePivotOffsetY = solveOffset;
+    }
+
+    public boolean isSolvePivotOffsetY() {
+        return solvePivotOffsetY;
     }
 
     public TurretCalibrationResult getResult() {
@@ -323,5 +658,9 @@ public final class TurretAimCalibrator {
     public void setNominalHardwareSpecs(double programmedServoMaxDeg, double nominalGearRatio) {
         this.programmedServoMaxDeg = Math.max(10.0, programmedServoMaxDeg);
         this.nominalGearRatio = Math.max(0.1, nominalGearRatio);
+    }
+
+    public double getNominalGearRatio() {
+        return nominalGearRatio;
     }
 }
