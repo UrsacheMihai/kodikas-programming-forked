@@ -121,7 +121,10 @@ public class KodiPursuitFollowerTest {
         stictionFollower.update(Pose2d.of(0.965, 0.0, 0.0), ChassisSpeeds.of(0.0, 0.0, 0.0), 0.01, stictionOut);
         assertTrue("Expected >= 0.10 m/s breakaway speed at 3.5 cm from endpoint, got " + stictionOut.vx,
                 stictionOut.vx >= 0.10 - 1.0e-9);
-        stictionFollower.update(Pose2d.of(0.980, 0.0, 0.0), ChassisSpeeds.of(0.0, 0.0, 0.0), 0.01, stictionOut);
+        for (int k = 0; k < 7; k++) {
+            stictionFollower.update(Pose2d.of(0.980, 0.0, 0.0), ChassisSpeeds.of(0.0, 0.0, 0.0), 0.01, stictionOut);
+        }
+        assertTrue(stictionFollower.isFinished());
         assertEquals(0.0, stictionOut.vx, 1.0e-9);
     }
 

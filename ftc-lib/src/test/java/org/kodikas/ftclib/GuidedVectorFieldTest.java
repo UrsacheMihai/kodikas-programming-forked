@@ -204,9 +204,13 @@ public class GuidedVectorFieldTest {
         follower.update(nearEndPose, fastMeasured, 0.010, outCmd);
         assertFalse("Follower must not settle while measured speed exceeds settleVelocityMPerS", follower.isFinished());
 
-        // Once measured speed drops below settleVelocityMPerS (0.04 m/s <= 0.08 m/s), it settles cleanly
+        // Once measured speed drops below settleVelocityMPerS (0.04 m/s <= 0.08 m/s), it settles cleanly after settleDwellSec (65 ms)
         ChassisSpeeds slowMeasured = ChassisSpeeds.of(0.04, 0.0, 0.0);
         follower.update(nearEndPose, slowMeasured, 0.010, outCmd);
+        assertFalse("Follower must confirm continuous settle dwell before finishing", follower.isFinished());
+        for (int k = 0; k < 6; k++) {
+            follower.update(nearEndPose, slowMeasured, 0.010, outCmd);
+        }
         assertTrue("Follower must settle once both position and measured velocity are within tolerance", follower.isFinished());
     }
 }

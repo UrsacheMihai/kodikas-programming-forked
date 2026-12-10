@@ -26,6 +26,7 @@ import org.kodikas.ftclib.hardware.PowerBudgeter;
 import org.kodikas.ftclib.hardware.TelemetryCompact;
 import org.kodikas.ftclib.kodipursuit.KodiPathChain;
 import org.kodikas.ftclib.kodipursuit.KodiPursuitFollower;
+import org.kodikas.ftclib.kodipursuit.PathConstraints;
 import org.kodikas.ftclib.localization.PoseEstimator;
 import org.kodikas.ftclib.localization.VisionMeasurement;
 import org.kodikas.ftclib.math.ChassisSpeeds;
@@ -452,6 +453,228 @@ public class ZeroAllocationAuditTest {
         assertEquals(expectedTotalTicks, driveSub.writeCount);
         assertTrue("Expected short taps to trigger tapCmd", tapCounter[0] > 50);
         assertTrue("Expected sustained holds to trigger holdCmd", holdCounter[0] > 50);
+    }
+
+    @Test
+    public void testWave1ControlAndObserverPathsAllocateZeroBytesPerTick() throws IllegalAccessException {
+        final LynxHubManager hubManager = new LynxHubManager(true);
+        hubManager.setSimulatedBatteryVoltage(12.2);
+        final PowerBudgeter powerBudgeter = new PowerBudgeter(true);
+        powerBudgeter.setDrivetrainVoltageNormalizationEnabled(true);
+        final CachedMotor driveMotor = new CachedMotor(
+                null, PowerBudgeter.PriorityTier.DRIVETRAIN, powerBudgeter, 10.0);
+
+        final PoseEstimator poseEstimator = new PoseEstimator(Pose2d.of(0.30, 0.30, 0.0));
+        poseEstimator.setPodSkewAnglesRad(Math.toRadians(3.5), Math.toRadians(-2.5));
+        poseEstimator.setGyroBiasRadPerSec(Math.toRadians(0.03));
+        final VisionMeasurement visionMeasurement = new VisionMeasurement();
+
+        final BallisticProfile profile = BallisticProfile.createDefault();
+        final SotmSolver sotmSolver = new SotmSolver(profile, -0.055, 0.0);
+        sotmSolver.setVelocityFilterTimeConstantSec(0.016);
+        sotmSolver.setFeederLatencySec(0.100);
+        sotmSolver.setBacklashHalfAngleRad(Math.toRadians(0.5));
+        final ShotSolution shotSolution = new ShotSolution();
+        final Vec2d targetPos = Vec2d.of(2.85, 1.50);
+
+        PathConstraints constraints = new PathConstraints();
+        constraints.positionToleranceM = 0.015;
+        constraints.headingToleranceRad = Math.toRadians(1.0);
+        constraints.settleVelocityMPerS = 0.04;
+        constraints.settleDwellSec = 0.065;
+        constraints.minTranslationalSpeedMPerS = 0.0;
+        constraints.minTurnStictionOmegaRadPerSec = 0.0;
+
+        final KodiPathChain pathChain = KodiPathChain.builder(Pose2d.of(0.30, 0.30, 0.0))
+                .hermiteQuinticTo(Vec2d.of(1.50, 0.65), Vec2d.of(1.2, 0.0), Vec2d.of(1.2, 0.0))
+                .withConstantHeading(0.0)
+                .withConstraints(constraints)
+                .withEndVelocity(0.0)
+                .build();
+        final KodiPursuitFollower follower = new KodiPursuitFollower();
+        follower.setMinTranslationalSpeedMPerS(0.0);
+        follower.start(pathChain);
+
+        final ChassisSpeeds commandedSpeeds = new ChassisSpeeds();
+        final double dt = 0.008;
+        final double[] prevDrivePower = new double[] {0.0};
+
+        // Warmup 12,000 ticks before measuring steady-state ThreadMXBean allocations
+        runWave1Batch(
+                12_000,
+                dt,
+                hubManager,
+                powerBudgeter,
+                driveMotor,
+                poseEstimator,
+                visionMeasurement,
+                sotmSolver,
+                targetPos,
+                shotSolution,
+                pathChain,
+                follower,
+                commandedSpeeds,
+                prevDrivePower);
+
+        assertTrue("Expected MT1 observer to fire heading corrections in warmup",
+                poseEstimator.getMt1HeadingCorrectionCount() > 0);
+        assertTrue("Expected pod bounce clamp to exercise in warmup",
+                poseEstimator.getPodBounceClampCount() > 0);
+
+        List<Object> poseRefs = captureObjectFieldReferences(poseEstimator);
+        List<Object> visRefs = captureObjectFieldReferences(visionMeasurement);
+        List<Object> sotmRefs = captureObjectFieldReferences(sotmSolver);
+        List<Object> followerRefs = captureObjectFieldReferences(follower);
+        List<Object> hubRefs = captureObjectFieldReferences(hubManager);
+        List<Object> budgeterRefs = captureObjectFieldReferences(powerBudgeter);
+        List<Object> motorRefs = captureObjectFieldReferences(driveMotor);
+
+        Object[] threadIdArg = new Object[] {Long.valueOf(Thread.currentThread().getId())};
+        for (int w = 0; w < 256; w++) {
+            getCurrentThreadAllocatedBytes(threadIdArg);
+        }
+        long probe0 = getCurrentThreadAllocatedBytes(threadIdArg);
+        long probe1 = getCurrentThreadAllocatedBytes(threadIdArg);
+        long probeOverhead = Math.max(0L, probe1 - probe0);
+
+        long bestNetBytes = Long.MAX_VALUE;
+        for (int trial = 0; trial < 3; trial++) {
+            long bytesBefore = getCurrentThreadAllocatedBytes(threadIdArg);
+            runWave1Batch(
+                    10_000,
+                    dt,
+                    hubManager,
+                    powerBudgeter,
+                    driveMotor,
+                    poseEstimator,
+                    visionMeasurement,
+                    sotmSolver,
+                    targetPos,
+                    shotSolution,
+                    pathChain,
+                    follower,
+                    commandedSpeeds,
+                    prevDrivePower);
+            long bytesAfter = getCurrentThreadAllocatedBytes(threadIdArg);
+            if (bytesBefore >= 0L && bytesAfter >= 0L) {
+                long net = Math.max(0L, (bytesAfter - bytesBefore) - probeOverhead);
+                if (net < bestNetBytes) {
+                    bestNetBytes = net;
+                }
+                if (bestNetBytes <= 256L) {
+                    break;
+                }
+            } else {
+                bestNetBytes = -1L;
+                break;
+            }
+        }
+
+        if (bestNetBytes >= 0L) {
+            assertEquals(
+                    "Expected 0 bytes/tick across Wave 1 paths, got " + bestNetBytes + " bytes / 10,000 ticks",
+                    0L,
+                    bestNetBytes / 10_000L);
+            assertTrue(
+                    "Expected total Wave 1 thread allocation <= 256 bytes, got " + bestNetBytes,
+                    bestNetBytes <= 256L);
+        }
+
+        assertFieldReferencesIdentical(poseEstimator, poseRefs);
+        assertFieldReferencesIdentical(visionMeasurement, visRefs);
+        assertFieldReferencesIdentical(sotmSolver, sotmRefs);
+        assertFieldReferencesIdentical(follower, followerRefs);
+        assertFieldReferencesIdentical(hubManager, hubRefs);
+        assertFieldReferencesIdentical(powerBudgeter, budgeterRefs);
+        assertFieldReferencesIdentical(driveMotor, motorRefs);
+    }
+
+    private static void runWave1Batch(
+            int ticks,
+            double dt,
+            LynxHubManager hubManager,
+            PowerBudgeter powerBudgeter,
+            CachedMotor driveMotor,
+            PoseEstimator poseEstimator,
+            VisionMeasurement visionMeasurement,
+            SotmSolver sotmSolver,
+            Vec2d targetPos,
+            ShotSolution shotSolution,
+            KodiPathChain pathChain,
+            KodiPursuitFollower follower,
+            ChassisSpeeds commandedSpeeds,
+            double[] prevDrivePower) {
+        double simX = 0.30;
+        double simY = 0.30;
+        double simHeading = 0.0;
+        for (int i = 0; i < ticks; i++) {
+            int phase = i % 250;
+            if (phase == 0) {
+                simX = 0.30;
+                simY = 0.30;
+                simHeading = 0.0;
+                poseEstimator.resetPose(simX, simY, simHeading);
+                follower.start(pathChain);
+            }
+            double vx;
+            double vy;
+            if (phase < 160) {
+                double progress = (phase + 1) / 160.0;
+                simX = 0.30 + 1.20 * progress;
+                simY = 0.30 + 0.35 * progress;
+                vx = 0.60;
+                vy = 0.18 * Math.sin(0.08 * i);
+            } else if (phase < 210) {
+                double frac = (phase - 160) / 50.0;
+                simX = 1.50 - 0.004 * (1.0 - frac);
+                simY = 0.65 - 0.002 * (1.0 - frac);
+                vx = 0.02 * (1.0 - frac);
+                vy = 0.0;
+            } else {
+                simX = 1.50;
+                simY = 0.65;
+                vx = 0.0;
+                vy = 0.0;
+            }
+
+            // Periodically inject transient seam bounce velocity spike to trigger pod bounce clamp
+            double rawVx = (phase == 80) ? (vx + 0.85) : vx;
+            poseEstimator.updateOdometry(simX, simY, simHeading, rawVx, vy, 0.02, dt);
+
+            if ((i & 3) == 0) {
+                double mt1Heading = simHeading + Math.toRadians(2.4);
+                visionMeasurement.set(simX, simY, simHeading, 0.025, 1.5, 1.6, 12, 2, mt1Heading, true);
+                poseEstimator.fuseVision(visionMeasurement, 0.02, 0.35);
+            }
+
+            if (follower.isFinished()) {
+                follower.start(pathChain);
+            }
+            follower.update(
+                    poseEstimator.getEstimatedPose(),
+                    poseEstimator.getLastValidRobotVelocity(),
+                    dt,
+                    commandedSpeeds);
+
+            sotmSolver.solve(
+                    poseEstimator.getEstimatedPose(),
+                    poseEstimator.getLastValidFieldVelocity(),
+                    targetPos,
+                    dt,
+                    (i & 3) + 1,
+                    false,
+                    false,
+                    true,
+                    shotSolution);
+
+            hubManager.stepSimulatedBatteryVoltage(11.8 + 0.6 * Math.sin(0.05 * i), dt);
+            powerBudgeter.update(hubManager);
+            double reqPow = Math.max(-1.0, Math.min(1.0, commandedSpeeds.vx / 2.1866));
+            prevDrivePower[0] = powerBudgeter.computeDrivetrainPower(reqPow, prevDrivePower[0], vx, dt, 10.0);
+            driveMotor.setMeasuredWheelSpeedMPerS(vx);
+            driveMotor.setTargetPower(reqPow);
+            driveMotor.flush(dt);
+        }
     }
 
     @Test
