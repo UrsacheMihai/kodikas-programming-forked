@@ -9,6 +9,10 @@ public final class SensorConfig {
     public static final double PINPOINT_STRAFE_POD_FORWARD_OFFSET_MM = -168.0;
     public static final double PINPOINT_FOUR_BAR_TICKS_PER_MM = 19.894367218017578;
     public static final double PINPOINT_SWINGARM_TICKS_PER_MM = 13.262911796569824;
+    public static final double PINPOINT_CUSTOM_TICKS_PER_MM = PINPOINT_FOUR_BAR_TICKS_PER_MM;
+    public static final boolean PINPOINT_USE_CUSTOM_TICKS_PER_MM = false;
+    public static final double PINPOINT_POD_SKEW_FWD_RAD = 0.0;
+    public static final double PINPOINT_POD_SKEW_STR_RAD = 0.0;
     public static final GoBildaPinpointDriver.GoBildaOdometryPods PINPOINT_POD_TYPE =
             GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD;
     public static final GoBildaPinpointDriver.EncoderDirection PINPOINT_FORWARD_DIRECTION =
@@ -25,6 +29,12 @@ public final class SensorConfig {
     public static final double LIMELIGHT_CAMERA_FORWARD_OFFSET_M = 0.165;
     public static final double LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M = 0.0;
     public static final double LIMELIGHT_CAMERA_HEIGHT_M = 0.285;
+    public static final double LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M = LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
+    public static final double LIMELIGHT_FLOOR_CAMERA_HEIGHT_M = LIMELIGHT_CAMERA_HEIGHT_M;
+    public static final double LIMELIGHT_HINGE_X_M = 0.1584;
+    public static final double LIMELIGHT_HINGE_Z_M = 0.2500;
+    public static final double LIMELIGHT_LEVER_X_M = 0.022;
+    public static final double LIMELIGHT_LEVER_Z_M = 0.028;
     public static final double LIMELIGHT_HFOV_DEG = 54.5;
     public static final double LIMELIGHT_VFOV_DEG = 42.0;
     public static final boolean LIMELIGHT_BOTPOSE_CENTER_ORIGIN = true;
@@ -48,8 +58,8 @@ public final class SensorConfig {
     public static final double HIVE_UP_CONFIRM_MAX_AGE_SEC = 0.50;
     public static final int HIVE_UP_CONFIRM_MIN_CONSECUTIVE_FRAMES = 2;
 
-    public static final double VISION_PITCH_BLANKOUT_SEC = 0.120;
-    public static final double VISION_MAX_OMEGA_DEG_PER_SEC = 115.0;
+    public static final double VISION_PITCH_BLANKOUT_SEC = 0.220;
+    public static final double VISION_MAX_OMEGA_DEG_PER_SEC = 60.0;
     public static final double VISION_MAX_OMEGA_RAD_PER_SEC =
             Math.toRadians(VISION_MAX_OMEGA_DEG_PER_SEC);
     public static final double VISION_ADVISORY_ALPHA = 0.06;

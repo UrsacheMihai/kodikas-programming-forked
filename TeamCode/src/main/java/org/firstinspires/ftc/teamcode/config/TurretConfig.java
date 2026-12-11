@@ -17,9 +17,10 @@ public final class TurretConfig {
     public static final double TURRET_BLIND_SPOT_ENTER_DEG = 72.0;
     public static final double TURRET_BLIND_SPOT_EXIT_DEG = 64.0;
     public static final double TURRET_VELOCITY_EMA_ALPHA = 0.22;
+    public static final double TURRET_VELOCITY_FILTER_TAU_SEC = 0.016;
     public static final double TURRET_STATIONARY_VEL_DEADBAND_M_PER_S = 0.03;
     public static final double TURRET_STATIONARY_OMEGA_DEADBAND_RAD_PER_SEC = 0.04;
-    public static final double TURRET_SERVO_WRITE_DEADBAND = 0.003;
+    public static final double TURRET_SERVO_WRITE_DEADBAND = 0.001;
     public static final double TURRET_PWM_MIN_US = 500.0;
     public static final double TURRET_PWM_MAX_US = 2500.0;
     public static final double TURRET_CENTER_PWM = 0.50;
@@ -27,6 +28,10 @@ public final class TurretConfig {
     public static final double TURRET_SERVO_MAX_PWM = 1.0;
     public static final boolean TURRET_SERVO_REVERSED = false;
     public static final double TURRET_SERVO_PHASE_LAG_SEC = 0.035;
+    public static final double TURRET_SERVO_DEAD_TIME_SEC = 0.020;
+    public static final double TURRET_SERVO_SETTLE_TAU_SEC = 0.025;
+    public static final double TURRET_FEEDER_LATENCY_SEC = 0.0;
+    public static final double TURRET_BACKLASH_HALF_RAD = 0.0;
     public static final double TURRET_PIVOT_OFFSET_X_M = -0.055;
     public static final double TURRET_PIVOT_OFFSET_Y_M = 0.0;
     public static final double TURRET_ASSIST_KP = 3.2;
@@ -57,9 +62,11 @@ public final class TurretConfig {
     public static final double FLYWHEEL_NOMINAL_BATTERY_VOLTAGE = 12.0;
     public static final double FLYWHEEL_SATURATED_LOAD_FACTOR = 0.97;
     public static final double FLYWHEEL_MIN_VOLTAGE_POWER_CAP = 0.55;
-    public static final double FLYWHEEL_RPM_ENTER_TOLERANCE_FRAC = 0.06;
+    public static final double FLYWHEEL_RPM_ENTER_TOLERANCE_FRAC = 0.045;
     public static final double FLYWHEEL_RPM_TOLERANCE_FRAC = FLYWHEEL_RPM_ENTER_TOLERANCE_FRAC;
-    public static final double FLYWHEEL_RPM_HOLD_TOLERANCE_FRAC = 0.16;
+    public static final double FLYWHEEL_RPM_HOLD_TOLERANCE_FRAC = 0.12;
+    public static final double FLYWHEEL_RECOVERY_KICK_RPM_ERR = 220.0;
+    public static final double FLYWHEEL_RECOVERY_RELEASE_RPM_ERR = 80.0;
     public static final double FLYWHEEL_MAX_SPINUP_WAIT_SEC = 0.55;
     public static final double FLYWHEEL_MIN_VIABLE_SCORING_RPM = 2800.0;
     public static final double FLYWHEEL_ASYMMETRY_FAULT_FRAC = 0.35;
