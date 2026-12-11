@@ -52,6 +52,8 @@ public final class FollowPathCommand implements Command {
         this.allowTurretAssist = allowTurretAssist;
         this.follower = new KodiPursuitFollower();
         this.follower.setFlyByRadiusMeters(PursuitConfig.FLY_BY_RADIUS_M);
+        this.follower.setMinTranslationalSpeedMPerS(
+                PursuitConfig.FOLLOWER_MIN_TRANSLATIONAL_SPEED_M_PER_S);
         this.scratchSpeeds = new ChassisSpeeds();
         this.reqMask = ONE_INT << DrivetrainSubsystem.SUBSYSTEM_ID;
     }

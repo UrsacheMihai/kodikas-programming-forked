@@ -36,9 +36,9 @@ public final class AutoTrajectories {
 
     public static final double SOLO_GARDEN_WALL_CLEAR_X_M = 0.28;
     public static final double SOLO_GARDEN_STEP_OUT_X_M = 0.35;
-    public static final double SOLO_GARDEN_STEP_OUT_Y_M = 0.215;
-    public static final double SOLO_GARDEN_SWEEP_END_X_M = 0.158;
-    public static final double SOLO_GARDEN_SWEEP_Y_M = 0.215;
+    public static final double SOLO_GARDEN_STEP_OUT_Y_M = 0.220;
+    public static final double SOLO_GARDEN_SWEEP_END_X_M = 0.168;
+    public static final double SOLO_GARDEN_SWEEP_Y_M = 0.220;
     public static final double SOLO_GARDEN_EXIT_X_M = 0.36;
     public static final double SOLO_GARDEN_EXIT_Y_M = 0.34;
     public static final double SOLO_GARDEN_HEADING_RAD = HEADING_SOUTH_RAD;
@@ -51,15 +51,15 @@ public final class AutoTrajectories {
     public static final double SOLO_TRANSIT_CTRL2_X_M = 0.78;
     public static final double SOLO_TRANSIT_CTRL2_Y_M = 1.95;
     public static final double SOLO_SHOT_2_X_M = 0.88;
-    public static final double SOLO_SHOT_2_Y_M = 2.62;
+    public static final double SOLO_SHOT_2_Y_M = 2.60;
     public static final double SOLO_SHOT_2_HEADING_RAD = -0.35;
 
     public static final double AUDIENCE_FLOWER_Y_M = FieldConfig.FLOWER_RED_AUDIENCE_Y_M;
     public static final double AUDIENCE_FLOWER_HEADING_RAD = HEADING_WEST_RAD;
-    public static final double AUDIENCE_FLOWER_STAGE_X_M = 0.68;
-    public static final double AUDIENCE_FLOWER_ENTER_X_M = 0.36;
-    public static final double AUDIENCE_FLOWER_REVERSE_X_M = 0.72;
-    public static final double AUDIENCE_FLOWER_SWEEP_X_M = 0.38;
+    public static final double AUDIENCE_FLOWER_STAGE_X_M = 0.65;
+    public static final double AUDIENCE_FLOWER_ENTER_X_M = 0.317;
+    public static final double AUDIENCE_FLOWER_REVERSE_X_M = 0.68;
+    public static final double AUDIENCE_FLOWER_SWEEP_X_M = 0.39;
 
     public static final double SOLO_AUD_TO_SHOT_START_TAN_X_M = 0.45;
     public static final double SOLO_AUD_TO_SHOT_START_TAN_Y_M = -0.15;
@@ -71,21 +71,21 @@ public final class AutoTrajectories {
 
     public static final double SCORING_FLOWER_X_M = FieldConfig.FLOWER_RED_SCORING_X_M;
     public static final double SCORING_FLOWER_HEADING_RAD = HEADING_NORTH_RAD;
-    public static final double SCORING_FLOWER_STAGE_Y_M = 2.94;
-    public static final double SCORING_FLOWER_ENTER_Y_M = 3.26;
-    public static final double SCORING_FLOWER_REVERSE_Y_M = 2.90;
-    public static final double SCORING_FLOWER_SWEEP_Y_M = 3.22;
+    public static final double SCORING_FLOWER_STAGE_Y_M = 2.90;
+    public static final double SCORING_FLOWER_ENTER_Y_M = 3.269;
+    public static final double SCORING_FLOWER_REVERSE_Y_M = 2.86;
+    public static final double SCORING_FLOWER_SWEEP_Y_M = 3.19;
 
     public static final double SCORING_TO_SHOT_START_TAN_X_M = -0.35;
     public static final double SCORING_TO_SHOT_START_TAN_Y_M = -0.42;
     public static final double SCORING_TO_SHOT_END_TAN_X_M = -0.25;
     public static final double SCORING_TO_SHOT_END_TAN_Y_M = -0.52;
-    public static final double UPPER_SHOT_X_M = 0.94;
-    public static final double UPPER_SHOT_Y_M = 2.74;
+    public static final double UPPER_SHOT_X_M = 0.88;
+    public static final double UPPER_SHOT_Y_M = 2.70;
     public static final double UPPER_SHOT_HEADING_RAD = -0.55;
 
     public static final double SOLO_PARK_CORRIDOR_X_M = 0.74;
-    public static final double SOLO_PARK_CORRIDOR_Y_M = 2.56;
+    public static final double SOLO_PARK_CORRIDOR_Y_M = 2.52;
     public static final double LOADING_ZONE_PARK_X_M = 0.22;
     public static final double LOADING_ZONE_PARK_Y_M = FieldConfig.RED_LOADING_ZONE_Y_M;
     public static final double LOADING_ZONE_PARK_HEADING_RAD = HEADING_EAST_RAD;
@@ -247,7 +247,7 @@ public final class AutoTrajectories {
         KodiPathChain.Alliance pathAlliance = resolvedAlliance.toPathAlliance();
         PathConstraints defaultConstraints = PursuitConfig.createDefaultConstraints();
         PathConstraints flowerConstraints = PursuitConfig.createFlowerApproachConstraints();
-        PathConstraints gardenConstraints = new PathConstraints(
+        PathConstraints gardenConstraints = PursuitConfig.applyTerminalPidfDefaults(new PathConstraints(
                 GARDEN_SWEEP_MAX_VEL_M_PER_S,
                 GARDEN_SWEEP_MAX_ACCEL_M_PER_S2,
                 GARDEN_SWEEP_MAX_DECEL_M_PER_S2,
@@ -259,7 +259,7 @@ public final class AutoTrajectories {
                 PursuitConfig.MAX_OMEGA_RAD_PER_SEC,
                 PursuitConfig.POSITION_TOLERANCE_M,
                 PursuitConfig.HEADING_TOLERANCE_RAD,
-                PursuitConfig.SETTLE_VELOCITY_M_PER_S);
+                PursuitConfig.SETTLE_VELOCITY_M_PER_S));
 
         KodiPathChain gardenSweep = KodiPathChain.builder(
                         Pose2d.of(SOLO_START_X_M, SOLO_START_Y_M, SOLO_START_HEADING_RAD))
