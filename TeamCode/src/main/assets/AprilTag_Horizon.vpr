@@ -52,7 +52,7 @@
   "fiducial_locfilters": "",
   "fiducial_qualitythreshold": 2.0,
   "fiducial_resdiv": 2,
-  "fiducial_size": 82.5,
+  "fiducial_size": 82.55,
   "fiducial_skip3d": 0,
   "fiducial_type": "aprilClassic36h11",
   "fiducial_vis_mode": "3dtargposebotspace",
