@@ -128,12 +128,38 @@ public final class RobotState {
             return;
         }
         scoredPollenCount += count;
-        currentCellPollenCount += count;
-        int effectiveTipCount = hiveTipCount + pendingHiveFlipCount;
-        int threshold = FieldConfig.getHiveTipPollenThreshold(effectiveTipCount);
         double safeTof = (Double.isFinite(flightTofSec) && flightTofSec > ZERO_DOUBLE)
                 ? flightTofSec
                 : ZERO_DOUBLE;
+        if (count <= FieldConfig.MAX_POLLEN_COUNT) {
+            if (deferCellFlip && pendingHiveFlipCount > ZERO_INT) {
+                hiveFlipSettleTimerSec = Math.max(
+                        hiveFlipSettleTimerSec,
+                        safeTof + FieldConfig.HIVE_SEESAW_TIP_SETTLE_SEC);
+                return;
+            }
+            currentCellPollenCount += count;
+            int effectiveTipCount = hiveTipCount + pendingHiveFlipCount;
+            int threshold = FieldConfig.getHiveTipPollenThreshold(effectiveTipCount);
+            if (currentCellPollenCount >= threshold) {
+                currentCellPollenCount = ZERO_INT;
+                if (deferCellFlip) {
+                    pendingHiveFlipCount += ONE_INT;
+                    hiveFlipSettleTimerSec = Math.max(
+                            hiveFlipSettleTimerSec,
+                            safeTof + FieldConfig.HIVE_SEESAW_TIP_SETTLE_SEC);
+                } else {
+                    hiveTipCount += ONE_INT;
+                    hiveTipped = true;
+                    activeHiveCell = FieldConfig.getOppositeHiveCell(activeHiveCell);
+                    refreshActiveHiveTarget();
+                }
+            }
+            return;
+        }
+        currentCellPollenCount += count;
+        int effectiveTipCount = hiveTipCount + pendingHiveFlipCount;
+        int threshold = FieldConfig.getHiveTipPollenThreshold(effectiveTipCount);
         while (currentCellPollenCount >= threshold) {
             currentCellPollenCount -= threshold;
             if (deferCellFlip) {

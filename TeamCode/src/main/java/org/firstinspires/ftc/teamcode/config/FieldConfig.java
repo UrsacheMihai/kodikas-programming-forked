@@ -26,10 +26,13 @@ public final class FieldConfig {
     private static final double NEG_ONE_DOUBLE = -1.0;
     private static final int ZERO_INDEX = 0;
 
-    public static final double FIELD_SIZE_METERS = 3.6575;
-    public static final double FIELD_HALF_METERS = 1.82875;
+    public static final double FIELD_SIZE_METERS = 3.5857;
+    public static final double FIELD_HALF_METERS = FIELD_SIZE_METERS * HALF;
     public static final double TILE_COUNT_PER_SIDE = 6.0;
+    public static final double TILE_INNER_PITCH_METERS = 0.5970;
+    public static final double TILE_OUTER_TRIMMED_METERS = 0.5990;
     public static final double TILE_SIZE_METERS = FIELD_SIZE_METERS / TILE_COUNT_PER_SIDE;
+    public static final double FOAM_MAT_THICKNESS_M = 0.0150;
     public static final double FIELD_WALL_MARGIN_M = 0.06;
     public static final double WALL_CONTACT_EPSILON_M = 1.0e-4;
     public static final double SAFE_WALL_MARGIN_M =
@@ -38,42 +41,54 @@ public final class FieldConfig {
     public static final double PARTNER_WAIT_FOR_TIP_TIMEOUT_SEC = 18.5;
 
     public static final double ALLIANCE_MIDLINE_X_M = FIELD_HALF_METERS;
-    public static final double ALLIANCE_AREA_WIDTH_M = 2.4640;
-    public static final double ALLIANCE_AREA_DEPTH_M = 1.3715;
-    public static final double ALLIANCE_AREA_MIN_Y_M = TILE_SIZE_METERS;
-    public static final double ALLIANCE_AREA_MAX_Y_M = FIELD_SIZE_METERS - TILE_SIZE_METERS;
+    public static final double ALLIANCE_AREA_WIDTH_M = 2.4592;
+    public static final double ALLIANCE_AREA_DEPTH_M = 1.3716;
+    public static final double ALLIANCE_AREA_MIN_Y_M = 0.5633;
+    public static final double ALLIANCE_AREA_MAX_Y_M = 3.0225;
 
     public static final double RED_TERRITORY_MIN_X_M = 0.06;
-    public static final double RED_TERRITORY_MAX_X_M = 1.55;
-    public static final double BLUE_TERRITORY_MIN_X_M = 2.10;
-    public static final double BLUE_TERRITORY_MAX_X_M = 3.59;
+    public static final double RED_TERRITORY_MAX_X_M = 1.51;
+    public static final double BLUE_TERRITORY_MIN_X_M = FIELD_SIZE_METERS - RED_TERRITORY_MAX_X_M;
+    public static final double BLUE_TERRITORY_MAX_X_M = FIELD_SIZE_METERS - RED_TERRITORY_MIN_X_M;
     public static final KodiPathChain.FieldSymmetry FIELD_SYMMETRY =
             KodiPathChain.FieldSymmetry.ROTATIONAL_180;
 
-    public static final double HIVE_CENTER_X_M = 1.82875;
-    public static final double HIVE_CENTER_Y_M = 1.82875;
-    public static final double HIVE_WIDTH_M = 1.2565;
-    public static final double HIVE_DEPTH_M = 0.9895;
-    public static final double HIVE_CENTER_TO_CENTER_X_M = 0.6475;
-    public static final double HIVE_ASSEMBLY_LENGTH_M = 1.0900;
+    public static final double HIVE_CENTER_X_M = FIELD_HALF_METERS;
+    public static final double HIVE_CENTER_Y_M = FIELD_HALF_METERS;
+    public static final double HIVE_WIDTH_M = 1.2562;
+    public static final double HIVE_DEPTH_M = 0.9894;
+    public static final double HIVE_FOOT_BAR_HEIGHT_M = 0.0546;
+    public static final double HIVE_FOOT_BAR_HALF_WIDTH_M = 0.0251;
+    public static final double HIVE_AFRAME_LEG_HALF_WIDTH_M = 0.0127;
+    public static final double HIVE_UNDER_TUNNEL_HALF_SPAN_X_M = 0.5028;
+    public static final double HIVE_CENTER_TO_CENTER_X_M = 0.6477;
+    public static final double HIVE_ASSEMBLY_LENGTH_M = 1.0899;
     public static final double HIVE_CELL_SEPARATION_M = 0.4785;
     public static final double HIVE_CELL_WIDTH_M = 0.5080;
+    public static final double HIVE_CELL_OUTER_WIDTH_M = 0.5334;
     public static final double HIVE_CELL_DEPTH_M = 0.3058;
-    public static final double HIVE_CELL_HEIGHT_M = 0.3555;
-    public static final double HIVE_PIVOT_HEIGHT_M = 1.1165;
-    public static final double HIVE_BOTTOM_CLEARANCE_M = 0.7770;
-    public static final double HIVE_OPENING_BOTTOM_Z_M = 1.3590;
-    public static final double HIVE_OPENING_TOP_Z_M = 1.6660;
-    public static final double HIVE_OPENING_CENTER_Z_M =
-            (HIVE_OPENING_BOTTOM_Z_M + HIVE_OPENING_TOP_Z_M) * HALF;
-    public static final double HIVE_AFRAME_LEG_HALF_WIDTH_M = 0.035;
+    public static final double HIVE_CELL_STRAIGHT_WALL_HEIGHT_M = 0.1933;
+    public static final double HIVE_CELL_HEIGHT_M = 0.3556;
+    public static final double HIVE_PIVOT_HEIGHT_M = 1.1163;
+    public static final double HIVE_BOTTOM_CLEARANCE_M = 0.7786;
+    public static final double HIVE_LEVEL_CLEARANCE_M = 1.0416;
+    public static final double HIVE_OPENING_BOTTOM_Z_M = 1.3514;
+    public static final double HIVE_OPENING_TOP_Z_M = 1.6631;
+    public static final double HIVE_OPENING_CENTER_Z_M = 1.4737;
+    public static final double HIVE_OPENING_DOWN_CENTER_Z_M = 0.9287;
     public static final double HIVE_TILT_ANGLE_DEG = 30.0;
-    public static final double RED_HIVE_TARGET_X_M = 1.5051;
-    public static final double BLUE_HIVE_TARGET_X_M = 2.1524;
-    public static final double HIVE_AUDIENCE_CELL_Y_M = 1.4366;
-    public static final double HIVE_SCORING_CELL_Y_M = 2.2209;
+    public static final double HIVE_UP_MOUTH_CENTROID_OFFSET_Y_M = 0.4230;
+    public static final double HIVE_DOWN_MOUTH_CENTROID_OFFSET_Y_M = 0.5210;
+    public static final double RED_HIVE_TARGET_X_M =
+            HIVE_CENTER_X_M - (HIVE_CENTER_TO_CENTER_X_M * HALF);
+    public static final double BLUE_HIVE_TARGET_X_M =
+            HIVE_CENTER_X_M + (HIVE_CENTER_TO_CENTER_X_M * HALF);
+    public static final double HIVE_AUDIENCE_CELL_Y_M =
+            HIVE_CENTER_Y_M - HIVE_UP_MOUTH_CENTROID_OFFSET_Y_M;
+    public static final double HIVE_SCORING_CELL_Y_M =
+            HIVE_CENTER_Y_M + HIVE_UP_MOUTH_CENTROID_OFFSET_Y_M;
 
-    public static final int FIRST_HIVE_TIP_POLLEN_THRESHOLD = 4;
+    public static final int FIRST_HIVE_TIP_POLLEN_THRESHOLD = 3;
     public static final int SUBSEQUENT_HIVE_TIP_POLLEN_THRESHOLD = 8;
     public static final int HIVE_TIP_THRESHOLD = SUBSEQUENT_HIVE_TIP_POLLEN_THRESHOLD;
     public static final int MAX_POLLEN_COUNT = 4;
@@ -82,9 +97,9 @@ public final class FieldConfig {
     public static final int GARDEN_STAGED_POLLEN_COUNT = 4;
     public static final int HIVE_CELL_INITIAL_NECTAR_COUNT = 3;
     public static final int ALLIANCE_AREA_INITIAL_NECTAR_COUNT = 5;
-    public static final double POLLEN_DIAMETER_M = 0.071;
-    public static final double NECTAR_DIAMETER_M = 0.091;
-    public static final double APRILTAG_SIZE_M = 0.0825;
+    public static final double POLLEN_DIAMETER_M = 0.07112;
+    public static final double NECTAR_DIAMETER_M = 0.09195;
+    public static final double APRILTAG_SIZE_M = 0.08255;
 
     public static final double HIVE_KEEPOUT_MARGIN_M = 0.24;
     public static final double HIVE_KEEPOUT_MIN_X_M =
@@ -132,49 +147,53 @@ public final class FieldConfig {
     public static final int TAG_ID_BLUE_SCORING_MID_INNER = 44;
     public static final int TAG_ID_BLUE_SCORING_INNER = 45;
 
-    public static final double HIVE_TAG_OFFSET_X_INNER_M = 0.15115;
-    public static final double HIVE_TAG_OFFSET_X_MID_INNER_M = 0.26615;
-    public static final double HIVE_TAG_OFFSET_X_MID_OUTER_M = 0.38115;
-    public static final double HIVE_TAG_OFFSET_X_OUTER_M = 0.49615;
-    public static final double HIVE_TAG_UP_Y_OFFSET_M = 0.3140;
-    public static final double HIVE_TAG_UP_Z_M = 1.2676;
-    public static final double HIVE_TAG_DOWN_Z_M = 0.9000;
+    public static final double HIVE_TAG_OFFSET_X_INNER_M = 0.15875;
+    public static final double HIVE_TAG_OFFSET_X_MID_INNER_M = 0.25400;
+    public static final double HIVE_TAG_OFFSET_X_MID_OUTER_M = 0.39370;
+    public static final double HIVE_TAG_OFFSET_X_OUTER_M = 0.48895;
+    public static final double HIVE_TAG_UP_Y_OFFSET_M = 0.33278;
+    public static final double HIVE_TAG_DOWN_Y_OFFSET_M = 0.29498;
+    public static final double HIVE_TAG_UP_Z_M = 1.26481;
+    public static final double HIVE_TAG_DOWN_Z_M = 0.90238;
     public static final double HIVE_TAG_UP_CONFIRM_MIN_Z_M = 1.1200;
     public static final double HIVE_TAG_INWARD_NORMAL_PITCH_DEG = 60.0;
 
-    public static final double FLOWER_TOP_OPENING_DIAMETER_M = 0.1015;
-    public static final double FLOWER_BOTTOM_HOLE_DIAMETER_M = 0.0710;
-    public static final double FLOWER_RETRIEVAL_OPENING_DEPTH_M = 0.0910;
-    public static final double FLOWER_RETRIEVAL_OPENING_HEIGHT_M = 0.0900;
+    public static final double FLOWER_TOP_OPENING_DIAMETER_M = 0.1014;
+    public static final double FLOWER_BOTTOM_HOLE_DIAMETER_M = 0.0709;
+    public static final double FLOWER_BOTTOM_RING_TOP_Z_M = 0.0090;
+    public static final double FLOWER_RETRIEVAL_OPENING_DEPTH_M = 0.0913;
+    public static final double FLOWER_RETRIEVAL_OPENING_HEIGHT_M = 0.0902;
     public static final double FLOWER_FRONT_RADIUS_M = 0.0610;
-    public static final double FLOWER_WALL_RADIUS_M = 0.0480;
+    public static final double FLOWER_WALL_TO_CENTER_M = 0.06464;
+    public static final double FLOWER_WALL_TO_PEANUT_UPRIGHT_M = 0.03429;
+    public static final double FLOWER_WALL_RADIUS_M = FLOWER_WALL_TO_CENTER_M;
 
-    public static final double FLOWER_RED_AUDIENCE_X_M = 0.1006;
-    public static final double FLOWER_RED_AUDIENCE_Y_M = 1.2346;
+    public static final double FLOWER_RED_AUDIENCE_X_M = 0.06464;
+    public static final double FLOWER_RED_AUDIENCE_Y_M = 1.19869;
     public static final double FLOWER_RED_AUDIENCE_ENTRY_HEADING_RAD = Math.PI;
-    public static final double FLOWER_RED_SCORING_X_M = 1.2346;
-    public static final double FLOWER_RED_SCORING_Y_M = 3.5570;
+    public static final double FLOWER_RED_SCORING_X_M = 1.19869;
+    public static final double FLOWER_RED_SCORING_Y_M = 3.52108;
     public static final double FLOWER_RED_SCORING_ENTRY_HEADING_RAD = Math.PI * HALF;
-    public static final double FLOWER_BLUE_AUDIENCE_X_M = 2.4229;
-    public static final double FLOWER_BLUE_AUDIENCE_Y_M = 0.1005;
+    public static final double FLOWER_BLUE_AUDIENCE_X_M = 2.38703;
+    public static final double FLOWER_BLUE_AUDIENCE_Y_M = 0.06464;
     public static final double FLOWER_BLUE_AUDIENCE_ENTRY_HEADING_RAD = -Math.PI * HALF;
-    public static final double FLOWER_BLUE_SCORING_X_M = 3.5569;
-    public static final double FLOWER_BLUE_SCORING_Y_M = 2.4229;
+    public static final double FLOWER_BLUE_SCORING_X_M = 3.52108;
+    public static final double FLOWER_BLUE_SCORING_Y_M = 2.38703;
     public static final double FLOWER_BLUE_SCORING_ENTRY_HEADING_RAD = 0.0;
 
-    public static final double GARDEN_WIDTH_M = 0.5840;
-    public static final double GARDEN_DEPTH_M = 0.0510;
-    public static final double GARDEN_TAPE_WIDTH_M = 0.0250;
+    public static final double GARDEN_WIDTH_M = 0.5887;
+    public static final double GARDEN_DEPTH_M = 0.0508;
+    public static final double GARDEN_TAPE_WIDTH_M = 0.0254;
     public static final double RED_GARDEN_X_M = GARDEN_WIDTH_M * HALF;
     public static final double RED_GARDEN_Y_M = GARDEN_DEPTH_M * HALF;
     public static final double BLUE_GARDEN_X_M = FIELD_SIZE_METERS - RED_GARDEN_X_M;
     public static final double BLUE_GARDEN_Y_M = FIELD_SIZE_METERS - RED_GARDEN_Y_M;
 
-    public static final double LOADING_ZONE_WIDTH_M = 0.5840;
-    public static final double LOADING_ZONE_DEPTH_M = 0.2795;
-    public static final double LOADING_ZONE_TAPE_WIDTH_M = 0.0510;
+    public static final double LOADING_ZONE_WIDTH_M = 0.5764;
+    public static final double LOADING_ZONE_DEPTH_M = 0.2794;
+    public static final double LOADING_ZONE_TAPE_WIDTH_M = 0.0508;
     public static final double RED_LOADING_ZONE_X_M = LOADING_ZONE_DEPTH_M * HALF;
-    public static final double RED_LOADING_ZONE_Y_M = 2.7432;
+    public static final double RED_LOADING_ZONE_Y_M = 2.6883;
     public static final double BLUE_LOADING_ZONE_X_M = FIELD_SIZE_METERS - RED_LOADING_ZONE_X_M;
     public static final double BLUE_LOADING_ZONE_Y_M = FIELD_SIZE_METERS - RED_LOADING_ZONE_Y_M;
 
