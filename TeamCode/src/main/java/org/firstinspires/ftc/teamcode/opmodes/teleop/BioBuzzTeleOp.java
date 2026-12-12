@@ -11,6 +11,7 @@ import org.firstinspires.ftc.teamcode.config.MatchSession;
 import org.firstinspires.ftc.teamcode.subsystems.BioBuzzRobot;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeState;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeTransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.LocalizationSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.RobotState;
 import org.kodikas.ftclib.command.Command;
 import org.kodikas.ftclib.command.Commands;
@@ -133,6 +134,13 @@ public final class BioBuzzTeleOp extends KodiOpMode {
         prevInitDpadLeft = dpadLeftNow;
         prevInitDpadRight = dpadRightNow;
 
+        double initDt = getLastInitDtSeconds();
+        LocalizationSubsystem localization = robot.getLocalization();
+        if (localization != null) {
+            localization.readSensors(initDt);
+            localization.updateInitStationaryGyroMonitor(initDt);
+        }
+
         if (telemetryCompact != null && telemetryCompact.beginTick()) {
             telemetryCompact.addData(TELEMETRY_ALLIANCE, robotState.alliance);
             telemetryCompact.addData(TELEMETRY_HIVE, robotState.activeHiveCell);
@@ -179,6 +187,10 @@ public final class BioBuzzTeleOp extends KodiOpMode {
     @Override
     protected void onStart() {
         if (robot != null) {
+            LocalizationSubsystem localization = robot.getLocalization();
+            if (localization != null) {
+                localization.lockInitGyroBiasOnStart();
+            }
             robot.completeServoSoftStart();
         }
     }

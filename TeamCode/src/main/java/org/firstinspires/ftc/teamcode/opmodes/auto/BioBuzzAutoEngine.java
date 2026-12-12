@@ -13,6 +13,7 @@ import org.firstinspires.ftc.teamcode.subsystems.BioBuzzRobot;
 import org.firstinspires.ftc.teamcode.subsystems.DrivetrainSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeState;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeTransferSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.LocalizationSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.RobotState;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
@@ -33,7 +34,6 @@ public abstract class BioBuzzAutoEngine extends KodiOpMode {
     private static final int ONE_DECIMAL = 1;
     private static final int TWO_DECIMALS = 2;
     private static final double ZERO_DOUBLE = 0.0;
-    private static final double DEFAULT_INIT_DT_SEC = 0.02;
     private static final String TELEMETRY_ALLIANCE = "Alliance";
     private static final String TELEMETRY_ROUTINE = "Routine";
     private static final String TELEMETRY_HIVE = "Hive";
@@ -299,9 +299,15 @@ public abstract class BioBuzzAutoEngine extends KodiOpMode {
         robot.getHubManager().clearBulkCaches();
         robot.getPowerBudgeter().update(robot.getHubManager());
         robotState.batteryVoltage = robot.getPowerBudgeter().getCurrentBatteryVoltage();
+        double initDt = getLastInitDtSeconds();
+        LocalizationSubsystem localization = robot.getLocalization();
+        if (localization != null) {
+            localization.readSensors(initDt);
+            localization.updateInitStationaryGyroMonitor(initDt);
+        }
         VisionSubsystem vision = robot.getVision();
-        vision.readSensors(DEFAULT_INIT_DT_SEC);
-        vision.compute(DEFAULT_INIT_DT_SEC);
+        vision.readSensors(initDt);
+        vision.compute(initDt);
 
         if (telemetryCompact != null && telemetryCompact.beginTick()) {
             telemetryCompact.addData(TELEMETRY_ALLIANCE, robotState.alliance);
@@ -325,6 +331,10 @@ public abstract class BioBuzzAutoEngine extends KodiOpMode {
             robotState.matchElapsedSec = ZERO_DOUBLE;
         }
         if (robot != null) {
+            LocalizationSubsystem localization = robot.getLocalization();
+            if (localization != null) {
+                localization.lockInitGyroBiasOnStart();
+            }
             robot.completeServoSoftStart();
         }
         getScheduler().schedule(autoCommand);

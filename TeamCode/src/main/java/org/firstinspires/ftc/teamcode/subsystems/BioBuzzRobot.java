@@ -60,6 +60,7 @@ public final class BioBuzzRobot {
                 hardwareMap,
                 ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
         this.powerBudgeter = new PowerBudgeter(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
+        this.powerBudgeter.setDrivetrainVoltageNormalizationEnabled(true);
         this.robotState = new RobotState();
         this.robotState.resetForMatch(resolvedAlliance, resolvedPoseNumber, autoMode);
         this.robotState.batteryVoltage = this.hubManager.getLatestBatteryVoltage();
@@ -223,6 +224,7 @@ public final class BioBuzzRobot {
 
         this.hubManager = new LynxHubManager(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
         this.powerBudgeter = new PowerBudgeter(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
+        this.powerBudgeter.setDrivetrainVoltageNormalizationEnabled(true);
         this.robotState = new RobotState();
         this.robotState.resetForMatch(resolvedAlliance, resolvedPoseNumber, autoMode);
         this.robotState.missingHardwareCount = ZERO_INDEX;

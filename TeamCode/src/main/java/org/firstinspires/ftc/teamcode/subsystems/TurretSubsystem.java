@@ -20,8 +20,13 @@ public final class TurretSubsystem implements Subsystem {
     private static final double ZERO_DOUBLE = 0.0;
     private static final double ONE_DOUBLE = 1.0;
     private static final int ZERO_INT = 0;
+    private static final int ONE_INT = 1;
+    private static final int FLYWHEEL_RPM_WINDOW_SIZE = 4;
+    private static final int TURRET_OBS_RING_SIZE = 64;
+    private static final int TURRET_OBS_RING_MASK = TURRET_OBS_RING_SIZE - ONE_INT;
     private static final double DEFAULT_DT_SEC = 0.01;
     private static final double ONE_RPM_THRESHOLD = 50.0;
+    private static final double OBS_TIME_EPS_SEC = 1.0e-9;
 
     private final DcMotorEx rawLeftMotor;
     private final DcMotorEx rawRightMotor;
@@ -47,6 +52,20 @@ public final class TurretSubsystem implements Subsystem {
     private boolean faultMonitorActive = false;
     private boolean shootBoostActive = false;
     private boolean scoringSpeedLatched = false;
+    private boolean volleyScoringSpeedReached = false;
+    private boolean recoveryKickLatched = false;
+
+    private final double[] leftFlywheelRpmRing = new double[FLYWHEEL_RPM_WINDOW_SIZE];
+    private final double[] rightFlywheelRpmRing = new double[FLYWHEEL_RPM_WINDOW_SIZE];
+    private int flywheelRpmRingIndex = ZERO_INT;
+    private int flywheelRpmSampleCount = ZERO_INT;
+
+    private final double[] turretObsTimeRing = new double[TURRET_OBS_RING_SIZE];
+    private final double[] turretObsCmdRing = new double[TURRET_OBS_RING_SIZE];
+    private int turretObsHead = ZERO_INT;
+    private int turretObsCount = ZERO_INT;
+    private double turretObsElapsedSec = ZERO_DOUBLE;
+    private double turretObsSlewYawRad = ZERO_DOUBLE;
 
     public TurretSubsystem(
             DcMotorEx leftTurretMotor,
@@ -101,7 +120,10 @@ public final class TurretSubsystem implements Subsystem {
         this.sotmSolver.setSchmittTolerancesDeg(
                 TurretConfig.AIM_ENTER_TOLERANCE_DEG,
                 TurretConfig.AIM_HOLD_TOLERANCE_DEG);
-        this.sotmSolver.setServoPhaseLagSec(TurretConfig.TURRET_SERVO_PHASE_LAG_SEC);
+        this.sotmSolver.setServoPhaseLagSec(
+                TurretConfig.TURRET_SERVO_PHASE_LAG_SEC
+                        + TurretConfig.TURRET_SERVO_DEAD_TIME_SEC
+                        + TurretConfig.TURRET_VELOCITY_FILTER_TAU_SEC);
         this.sotmSolver.setHeadingAssistGains(
                 TurretConfig.TURRET_ASSIST_KP,
                 TurretConfig.TURRET_MAX_ASSIST_OMEGA_RAD_PER_SEC);
@@ -111,6 +133,9 @@ public final class TurretSubsystem implements Subsystem {
                 TurretConfig.TURRET_VELOCITY_EMA_ALPHA,
                 TurretConfig.TURRET_STATIONARY_VEL_DEADBAND_M_PER_S,
                 TurretConfig.TURRET_STATIONARY_OMEGA_DEADBAND_RAD_PER_SEC);
+        this.sotmSolver.setVelocityFilterTimeConstantSec(TurretConfig.TURRET_VELOCITY_FILTER_TAU_SEC);
+        this.sotmSolver.setFeederLatencySec(TurretConfig.TURRET_FEEDER_LATENCY_SEC);
+        this.sotmSolver.setBacklashHalfAngleRad(TurretConfig.TURRET_BACKLASH_HALF_RAD);
 
         this.leftFlywheel = new CachedMotor(
                 leftTurretMotor,
@@ -172,13 +197,55 @@ public final class TurretSubsystem implements Subsystem {
         double safeDt = (Double.isFinite(dtSeconds) && dtSeconds > ZERO_DOUBLE)
                 ? dtSeconds
                 : DEFAULT_DT_SEC;
-        double maxStep = TurretConfig.TURRET_ESTIMATED_MAX_SLEW_RAD_PER_SEC * safeDt;
-        double delta = commandedTurretYawRad - estimatedTurretYawRad;
-        if (Math.abs(delta) <= maxStep) {
-            estimatedTurretYawRad = commandedTurretYawRad;
-        } else {
-            estimatedTurretYawRad += Math.copySign(maxStep, delta);
+        if (turretObsCount == ZERO_INT) {
+            turretObsTimeRing[ZERO_INT] = ZERO_DOUBLE;
+            turretObsCmdRing[ZERO_INT] = estimatedTurretYawRad;
+            turretObsHead = ONE_INT;
+            turretObsCount = ONE_INT;
+            turretObsSlewYawRad = estimatedTurretYawRad;
         }
+        turretObsElapsedSec += safeDt;
+        turretObsTimeRing[turretObsHead] = turretObsElapsedSec;
+        turretObsCmdRing[turretObsHead] = commandedTurretYawRad;
+        turretObsHead = (turretObsHead + ONE_INT) & TURRET_OBS_RING_MASK;
+        if (turretObsCount < TURRET_OBS_RING_SIZE) {
+            turretObsCount += ONE_INT;
+        }
+
+        double queryT = turretObsElapsedSec - TurretConfig.TURRET_SERVO_DEAD_TIME_SEC;
+        int oldestIdx = (turretObsHead - turretObsCount + TURRET_OBS_RING_SIZE) & TURRET_OBS_RING_MASK;
+        double delayedTargetYaw = commandedTurretYawRad;
+        if (queryT <= turretObsTimeRing[oldestIdx]) {
+            delayedTargetYaw = turretObsCmdRing[oldestIdx];
+        } else {
+            for (int k = ZERO_INT; k < turretObsCount - ONE_INT; k++) {
+                int i1 = (turretObsHead - ONE_INT - k + TURRET_OBS_RING_SIZE) & TURRET_OBS_RING_MASK;
+                int i0 = (i1 - ONE_INT + TURRET_OBS_RING_SIZE) & TURRET_OBS_RING_MASK;
+                double t0 = turretObsTimeRing[i0];
+                double t1 = turretObsTimeRing[i1];
+                if (queryT >= t0 && queryT <= t1) {
+                    double span = t1 - t0;
+                    if (span > OBS_TIME_EPS_SEC) {
+                        double frac = (queryT - t0) / span;
+                        delayedTargetYaw = turretObsCmdRing[i0]
+                                + frac * (turretObsCmdRing[i1] - turretObsCmdRing[i0]);
+                    } else {
+                        delayedTargetYaw = turretObsCmdRing[i1];
+                    }
+                    break;
+                }
+            }
+        }
+
+        double maxStep = TurretConfig.TURRET_ESTIMATED_MAX_SLEW_RAD_PER_SEC * safeDt;
+        double delta = delayedTargetYaw - turretObsSlewYawRad;
+        if (Math.abs(delta) <= maxStep) {
+            turretObsSlewYawRad = delayedTargetYaw;
+        } else {
+            turretObsSlewYawRad += Math.copySign(maxStep, delta);
+        }
+        double settleAlpha = ONE_DOUBLE - Math.exp(-safeDt / TurretConfig.TURRET_SERVO_SETTLE_TAU_SEC);
+        estimatedTurretYawRad += settleAlpha * (turretObsSlewYawRad - estimatedTurretYawRad);
         robotState.estimatedTurretYawRad = estimatedTurretYawRad;
 
         if (rawLeftMotor != null && rawRightMotor != null) {
@@ -194,8 +261,22 @@ public final class TurretSubsystem implements Subsystem {
                     * TurretConfig.FLYWHEEL_SECONDS_PER_MINUTE;
             double rightRpm = (rightTicksPerSec / TurretConfig.FLYWHEEL_TICKS_PER_REV)
                     * TurretConfig.FLYWHEEL_SECONDS_PER_MINUTE;
-            robotState.leftFlywheelRpm = Double.isFinite(leftRpm) ? leftRpm : ZERO_DOUBLE;
-            robotState.rightFlywheelRpm = Double.isFinite(rightRpm) ? rightRpm : ZERO_DOUBLE;
+            double leftSample = Double.isFinite(leftRpm) ? leftRpm : ZERO_DOUBLE;
+            double rightSample = Double.isFinite(rightRpm) ? rightRpm : ZERO_DOUBLE;
+            leftFlywheelRpmRing[flywheelRpmRingIndex] = leftSample;
+            rightFlywheelRpmRing[flywheelRpmRingIndex] = rightSample;
+            flywheelRpmRingIndex = (flywheelRpmRingIndex + ONE_INT) % FLYWHEEL_RPM_WINDOW_SIZE;
+            if (flywheelRpmSampleCount < FLYWHEEL_RPM_WINDOW_SIZE) {
+                flywheelRpmSampleCount += ONE_INT;
+            }
+            double leftSum = ZERO_DOUBLE;
+            double rightSum = ZERO_DOUBLE;
+            for (int i = ZERO_INT; i < flywheelRpmSampleCount; i++) {
+                leftSum += leftFlywheelRpmRing[i];
+                rightSum += rightFlywheelRpmRing[i];
+            }
+            robotState.leftFlywheelRpm = leftSum / flywheelRpmSampleCount;
+            robotState.rightFlywheelRpm = rightSum / flywheelRpmSampleCount;
         }
     }
 
@@ -228,6 +309,7 @@ public final class TurretSubsystem implements Subsystem {
 
         double targetFlywheelPower;
         boolean flywheelSettled;
+        boolean recoveryKickActive = false;
         if (underCanopy) {
             sotmSolver.resetReadinessLatch();
             robotState.shotSolution.clear();
@@ -245,6 +327,8 @@ public final class TurretSubsystem implements Subsystem {
             shootBoostActive = false;
             shootBoostElapsedSec = ZERO_DOUBLE;
             scoringSpeedLatched = false;
+            volleyScoringSpeedReached = false;
+            recoveryKickLatched = false;
             flywheelSettled = false;
 
             if (holdingOrIntaking) {
@@ -275,6 +359,7 @@ public final class TurretSubsystem implements Subsystem {
                     robotState.plowDeployed || robotState.turretForceStow,
                     robotState.shootRequested,
                     estimatedTurretYawRad,
+                    safeDt,
                     robotState.shotSolution);
 
             commandedTurretYawRad = robotState.shotSolution.turretYawRad;
@@ -308,6 +393,8 @@ public final class TurretSubsystem implements Subsystem {
                     shootBoostActive = true;
                     shootBoostElapsedSec = ZERO_DOUBLE;
                     scoringSpeedLatched = false;
+                    volleyScoringSpeedReached = false;
+                    recoveryKickLatched = false;
                 } else {
                     shootBoostElapsedSec += safeDt;
                 }
@@ -315,6 +402,8 @@ public final class TurretSubsystem implements Subsystem {
                 shootBoostActive = false;
                 shootBoostElapsedSec = ZERO_DOUBLE;
                 scoringSpeedLatched = false;
+                volleyScoringSpeedReached = false;
+                recoveryKickLatched = false;
             }
 
             if (robotState.flywheelFaultDetected) {
@@ -359,10 +448,41 @@ public final class TurretSubsystem implements Subsystem {
                         && !robotState.flywheelFaultDetected
                         && (bothAtTarget || spinupFallbackReady);
                 scoringSpeedLatched = feedOrShootActive && flywheelSettled;
+                if (!feedOrShootActive) {
+                    volleyScoringSpeedReached = false;
+                    recoveryKickLatched = false;
+                } else {
+                    if (flywheelSettled) {
+                        volleyScoringSpeedReached = true;
+                    }
+                    if (robotState.flywheelFaultDetected) {
+                        recoveryKickLatched = false;
+                    } else if (volleyScoringSpeedReached) {
+                        double rpmError = effectiveTargetRpm - minRpm;
+                        if (!recoveryKickLatched
+                                && rpmError > TurretConfig.FLYWHEEL_RECOVERY_KICK_RPM_ERR) {
+                            recoveryKickLatched = true;
+                        } else if (recoveryKickLatched
+                                && rpmError <= TurretConfig.FLYWHEEL_RECOVERY_RELEASE_RPM_ERR) {
+                            recoveryKickLatched = false;
+                        }
+                    }
+                }
+                recoveryKickActive = feedOrShootActive && recoveryKickLatched;
+                if (recoveryKickActive) {
+                    targetFlywheelPower = ONE_DOUBLE;
+                }
             } else {
                 robotState.flywheelFaultDetected = false;
                 flywheelSettled = shootTimerSettled;
                 scoringSpeedLatched = flywheelSettled;
+                if (!feedOrShootActive) {
+                    volleyScoringSpeedReached = false;
+                } else if (flywheelSettled) {
+                    volleyScoringSpeedReached = true;
+                }
+                recoveryKickLatched = false;
+                recoveryKickActive = false;
             }
         }
 
@@ -370,6 +490,12 @@ public final class TurretSubsystem implements Subsystem {
                 robotState.shotSolution.hoodPitchNormalized,
                 hoodMinClamp,
                 hoodMaxClamp);
+
+        double flywheelSlewRate = recoveryKickActive
+                ? ZERO_DOUBLE
+                : TurretConfig.FLYWHEEL_SLEW_PER_SEC;
+        leftFlywheel.setMaxSlewRatePerSec(flywheelSlewRate);
+        rightFlywheel.setMaxSlewRatePerSec(flywheelSlewRate);
 
         robotState.flywheelAtScoringSpeed = !underCanopy && flywheelSettled;
         robotState.commandedFlywheelPower = targetFlywheelPower;
