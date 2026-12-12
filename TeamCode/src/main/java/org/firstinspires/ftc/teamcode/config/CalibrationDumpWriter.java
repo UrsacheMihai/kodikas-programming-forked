@@ -34,6 +34,10 @@ public final class CalibrationDumpWriter {
         public boolean pinpointForwardReversed = false;
         public boolean pinpointStrafeReversed = false;
         public double pinpointYawScalar = SensorConfig.PINPOINT_DEFAULT_YAW_SCALAR;
+        public double pinpointCustomTicksPerMm = SensorConfig.PINPOINT_CUSTOM_TICKS_PER_MM;
+        public boolean pinpointUseCustomTicksPerMm = SensorConfig.PINPOINT_USE_CUSTOM_TICKS_PER_MM;
+        public double pinpointPodSkewFwdRad = SensorConfig.PINPOINT_POD_SKEW_FWD_RAD;
+        public double pinpointPodSkewStrRad = SensorConfig.PINPOINT_POD_SKEW_STR_RAD;
         public double spinR2Forward = ZERO;
         public double spinR2Strafe = ZERO;
         public double imuDriftDeg = ZERO;
@@ -42,6 +46,12 @@ public final class CalibrationDumpWriter {
         public double camOffsetXM = SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
         public double camOffsetYM = SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M;
         public double camHeightM = SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M;
+        public double floorCamOffsetXM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M;
+        public double floorCamHeightM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M;
+        public double limelightHingeXM = SensorConfig.LIMELIGHT_HINGE_X_M;
+        public double limelightHingeZM = SensorConfig.LIMELIGHT_HINGE_Z_M;
+        public double limelightLeverXM = SensorConfig.LIMELIGHT_LEVER_X_M;
+        public double limelightLeverZM = SensorConfig.LIMELIGHT_LEVER_Z_M;
         public double limelightDatumOffsetDeg = SensorConfig.LIMELIGHT_SERVO_DATUM_OFFSET_DEG;
         public double limelightServoSpanDeg = SensorConfig.LIMELIGHT_SERVO_SPAN_DEG;
         public double limelightServoDirSign = SensorConfig.LIMELIGHT_SERVO_DIRECTION_SIGN;
@@ -57,6 +67,11 @@ public final class CalibrationDumpWriter {
 
         public double turretCenterPwm = TurretConfig.TURRET_CENTER_PWM;
         public double turretGearRatio = TurretConfig.TURRET_GEAR_RATIO;
+        public double turretPivotOffsetXM = TurretConfig.TURRET_PIVOT_OFFSET_X_M;
+        public double turretPivotOffsetYM = TurretConfig.TURRET_PIVOT_OFFSET_Y_M;
+        public double turretBacklashHalfRad = TurretConfig.TURRET_BACKLASH_HALF_RAD;
+        public double turretFeederLatencySec = TurretConfig.TURRET_FEEDER_LATENCY_SEC;
+        public double turretServoPhaseLagSec = TurretConfig.TURRET_SERVO_PHASE_LAG_SEC;
         public double hoodMinClamp = TurretConfig.HOOD_MIN_CLAMP;
         public double hoodMaxClamp = TurretConfig.HOOD_MAX_CLAMP;
         public double plowLiftedPos = IntakeConfig.PLOW_LIFTED_POSITION;
@@ -94,10 +109,29 @@ public final class CalibrationDumpWriter {
             pinpointYawScalar = positiveOrDefault(
                     pinpointYawScalar,
                     SensorConfig.PINPOINT_DEFAULT_YAW_SCALAR);
+            pinpointCustomTicksPerMm = positiveOrDefault(
+                    pinpointCustomTicksPerMm,
+                    SensorConfig.PINPOINT_CUSTOM_TICKS_PER_MM);
+            pinpointPodSkewFwdRad = finiteOrDefault(
+                    pinpointPodSkewFwdRad,
+                    SensorConfig.PINPOINT_POD_SKEW_FWD_RAD);
+            pinpointPodSkewStrRad = finiteOrDefault(
+                    pinpointPodSkewStrRad,
+                    SensorConfig.PINPOINT_POD_SKEW_STR_RAD);
 
             camOffsetXM = finiteOrDefault(camOffsetXM, SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M);
             camOffsetYM = finiteOrDefault(camOffsetYM, SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M);
             camHeightM = positiveOrDefault(camHeightM, SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M);
+            floorCamOffsetXM = finiteOrDefault(
+                    floorCamOffsetXM,
+                    SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M);
+            floorCamHeightM = positiveOrDefault(
+                    floorCamHeightM,
+                    SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M);
+            limelightHingeXM = finiteOrDefault(limelightHingeXM, SensorConfig.LIMELIGHT_HINGE_X_M);
+            limelightHingeZM = positiveOrDefault(limelightHingeZM, SensorConfig.LIMELIGHT_HINGE_Z_M);
+            limelightLeverXM = finiteOrDefault(limelightLeverXM, SensorConfig.LIMELIGHT_LEVER_X_M);
+            limelightLeverZM = finiteOrDefault(limelightLeverZM, SensorConfig.LIMELIGHT_LEVER_Z_M);
             limelightDatumOffsetDeg = finiteOrDefault(
                     limelightDatumOffsetDeg,
                     SensorConfig.LIMELIGHT_SERVO_DATUM_OFFSET_DEG);
@@ -141,6 +175,21 @@ public final class CalibrationDumpWriter {
                     MIN_CENTER_PWM,
                     MAX_CENTER_PWM);
             turretGearRatio = positiveOrDefault(turretGearRatio, TurretConfig.TURRET_GEAR_RATIO);
+            turretPivotOffsetXM = finiteOrDefault(
+                    turretPivotOffsetXM,
+                    TurretConfig.TURRET_PIVOT_OFFSET_X_M);
+            turretPivotOffsetYM = finiteOrDefault(
+                    turretPivotOffsetYM,
+                    TurretConfig.TURRET_PIVOT_OFFSET_Y_M);
+            turretBacklashHalfRad = Math.max(
+                    ZERO,
+                    finiteOrDefault(turretBacklashHalfRad, TurretConfig.TURRET_BACKLASH_HALF_RAD));
+            turretFeederLatencySec = Math.max(
+                    ZERO,
+                    finiteOrDefault(turretFeederLatencySec, TurretConfig.TURRET_FEEDER_LATENCY_SEC));
+            turretServoPhaseLagSec = Math.max(
+                    ZERO,
+                    finiteOrDefault(turretServoPhaseLagSec, TurretConfig.TURRET_SERVO_PHASE_LAG_SEC));
             hoodMinClamp = MathUtil.clamp(
                     finiteOrDefault(hoodMinClamp, TurretConfig.HOOD_MIN_CLAMP),
                     TurretConfig.HOOD_MIN_CLAMP,
@@ -271,6 +320,22 @@ public final class CalibrationDumpWriter {
                 snapshot.pinpointYawScalar));
         sb.append(String.format(
                 Locale.US,
+                "public static final double PINPOINT_CUSTOM_TICKS_PER_MM = %.6f;%n",
+                snapshot.pinpointCustomTicksPerMm));
+        sb.append(String.format(
+                Locale.US,
+                "public static final boolean PINPOINT_USE_CUSTOM_TICKS_PER_MM = %b;%n",
+                snapshot.pinpointUseCustomTicksPerMm));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double PINPOINT_POD_SKEW_FWD_RAD = %.6f;%n",
+                snapshot.pinpointPodSkewFwdRad));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double PINPOINT_POD_SKEW_STR_RAD = %.6f;%n",
+                snapshot.pinpointPodSkewStrRad));
+        sb.append(String.format(
+                Locale.US,
                 "public static final double LIMELIGHT_CAMERA_FORWARD_OFFSET_M = %.4f;%n",
                 snapshot.camOffsetXM));
         sb.append(String.format(
@@ -281,6 +346,30 @@ public final class CalibrationDumpWriter {
                 Locale.US,
                 "public static final double LIMELIGHT_CAMERA_HEIGHT_M = %.4f;%n",
                 snapshot.camHeightM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M = %.4f;%n",
+                snapshot.floorCamOffsetXM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_FLOOR_CAMERA_HEIGHT_M = %.4f;%n",
+                snapshot.floorCamHeightM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_HINGE_X_M = %.4f;%n",
+                snapshot.limelightHingeXM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_HINGE_Z_M = %.4f;%n",
+                snapshot.limelightHingeZM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_LEVER_X_M = %.4f;%n",
+                snapshot.limelightLeverXM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_LEVER_Z_M = %.4f;%n",
+                snapshot.limelightLeverZM));
         sb.append(String.format(
                 Locale.US,
                 "public static final double LIMELIGHT_APRILTAG_SERVO_NORM = %.4f;%n",
@@ -331,6 +420,26 @@ public final class CalibrationDumpWriter {
                 Locale.US,
                 "public static final double TURRET_GEAR_RATIO = %.4f;%n",
                 snapshot.turretGearRatio));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double TURRET_PIVOT_OFFSET_X_M = %.4f;%n",
+                snapshot.turretPivotOffsetXM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double TURRET_PIVOT_OFFSET_Y_M = %.4f;%n",
+                snapshot.turretPivotOffsetYM));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double TURRET_BACKLASH_HALF_RAD = %.5f;%n",
+                snapshot.turretBacklashHalfRad));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double TURRET_FEEDER_LATENCY_SEC = %.4f;%n",
+                snapshot.turretFeederLatencySec));
+        sb.append(String.format(
+                Locale.US,
+                "public static final double TURRET_SERVO_PHASE_LAG_SEC = %.4f;%n",
+                snapshot.turretServoPhaseLagSec));
         sb.append(String.format(
                 Locale.US,
                 "public static final double HOOD_MIN_CLAMP = %.3f;%n",
