@@ -23,6 +23,7 @@ public final class DrivetrainSubsystem implements Subsystem {
     private final CachedMotor frMotor;
     private final CachedMotor blMotor;
     private final CachedMotor brMotor;
+    private final PowerBudgeter powerBudgeter;
     private final RobotState robotState;
     private final ChassisSpeeds scratchRobotSpeeds = new ChassisSpeeds();
 
@@ -35,6 +36,10 @@ public final class DrivetrainSubsystem implements Subsystem {
             DcMotorEx rawBrMotor,
             PowerBudgeter powerBudgeter,
             RobotState robotState) {
+        this.powerBudgeter = powerBudgeter;
+        if (this.powerBudgeter != null) {
+            this.powerBudgeter.setDrivetrainVoltageNormalizationEnabled(true);
+        }
         this.robotState = robotState;
 
         this.flMotor = new CachedMotor(
@@ -134,6 +139,11 @@ public final class DrivetrainSubsystem implements Subsystem {
             omegaNorm = MathUtil.clamp(omegaNorm + assistNorm, NEG_ONE_DOUBLE, ONE_DOUBLE);
         }
 
+        double vyCmdMPerS = vyNorm * ChassisConfig.MAX_FREE_SPEED_M_PER_S;
+        double strafeTrimOmegaNorm =
+                (vyCmdMPerS * ChassisConfig.STRAFE_TO_OMEGA_TRIM) / ChassisConfig.MAX_OMEGA_RAD_PER_SEC;
+        omegaNorm = MathUtil.clamp(omegaNorm + strafeTrimOmegaNorm, NEG_ONE_DOUBLE, ONE_DOUBLE);
+
         double vyComp = vyNorm * ChassisConfig.LATERAL_MULTIPLIER;
         double uFL = vxNorm - vyComp - omegaNorm;
         double uFR = vxNorm + vyComp + omegaNorm;
@@ -151,10 +161,32 @@ public final class DrivetrainSubsystem implements Subsystem {
         uBL /= maxMag;
         uBR /= maxMag;
 
-        uFL = ChassisConfig.applyStaticFeedforward(uFL);
-        uFR = ChassisConfig.applyStaticFeedforward(uFR);
-        uBL = ChassisConfig.applyStaticFeedforward(uBL);
-        uBR = ChassisConfig.applyStaticFeedforward(uBR);
+        double measVx = Double.isFinite(robotState.robotVelocity.vx) ? robotState.robotVelocity.vx : ZERO_DOUBLE;
+        double measVy = Double.isFinite(robotState.robotVelocity.vy) ? robotState.robotVelocity.vy : ZERO_DOUBLE;
+        double measOmega = Double.isFinite(robotState.robotVelocity.omega) ? robotState.robotVelocity.omega : ZERO_DOUBLE;
+        double measVyWheel = measVy * ChassisConfig.LATERAL_MULTIPLIER;
+        double measOmegaWheel = measOmega * ChassisConfig.HALF_TRACK_PLUS_WHEELBASE_M;
+        double wheelVelFL = measVx - measVyWheel - measOmegaWheel;
+        double wheelVelFR = measVx + measVyWheel + measOmegaWheel;
+        double wheelVelBL = measVx + measVyWheel - measOmegaWheel;
+        double wheelVelBR = measVx - measVyWheel + measOmegaWheel;
+
+        flMotor.setMeasuredWheelSpeedMPerS(wheelVelFL);
+        frMotor.setMeasuredWheelSpeedMPerS(wheelVelFR);
+        blMotor.setMeasuredWheelSpeedMPerS(wheelVelBL);
+        brMotor.setMeasuredWheelSpeedMPerS(wheelVelBR);
+
+        if (robotState.driveInputIsNormalized) {
+            uFL = ChassisConfig.applyStaticFeedforward(uFL);
+            uFR = ChassisConfig.applyStaticFeedforward(uFR);
+            uBL = ChassisConfig.applyStaticFeedforward(uBL);
+            uBR = ChassisConfig.applyStaticFeedforward(uBR);
+        } else {
+            uFL = ChassisConfig.applyStribeckFeedforward(uFL, wheelVelFL);
+            uFR = ChassisConfig.applyStribeckFeedforward(uFR, wheelVelFR);
+            uBL = ChassisConfig.applyStribeckFeedforward(uBL, wheelVelBL);
+            uBR = ChassisConfig.applyStribeckFeedforward(uBR, wheelVelBR);
+        }
 
         robotState.wheelPowerFL = uFL;
         robotState.wheelPowerFR = uFR;

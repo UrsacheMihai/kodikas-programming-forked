@@ -47,6 +47,7 @@ public final class VisionSubsystem implements Subsystem {
     private static final double HSV_SV_MAX = 255.0;
     private static final int ZERO_INT = 0;
     private static final int ONE_INT = 1;
+    private static final int MIN_MULTI_TAG_COUNT = 2;
     private static final int INVALID_TAG_ID = -1;
     private static final int PIPELINE_UNSET = -1;
     private static final long ZERO_LONG = 0L;
@@ -76,6 +77,8 @@ public final class VisionSubsystem implements Subsystem {
     private double camOffsetXM = SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
     private double camOffsetYM = SensorConfig.LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M;
     private double camHeightM = SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M;
+    private double floorCamOffsetXM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M;
+    private double floorCamHeightM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M;
     private boolean allianceFilterEnabled = true;
     private boolean manualPitchOverrideActive = false;
 
@@ -424,12 +427,26 @@ public final class VisionSubsystem implements Subsystem {
             double camHeightM) {
         if (Double.isFinite(camForwardOffsetM)) {
             this.camOffsetXM = camForwardOffsetM;
+            this.floorCamOffsetXM = camForwardOffsetM;
         }
         if (Double.isFinite(camSidewaysOffsetM)) {
             this.camOffsetYM = camSidewaysOffsetM;
         }
         if (Double.isFinite(camHeightM) && camHeightM > ZERO) {
             this.camHeightM = camHeightM;
+            this.floorCamHeightM = camHeightM;
+        }
+        populatePythonInputs();
+    }
+
+    public void setFloorCameraExtrinsicsOverride(
+            double floorCamForwardOffsetM,
+            double floorCamHeightM) {
+        if (Double.isFinite(floorCamForwardOffsetM)) {
+            this.floorCamOffsetXM = floorCamForwardOffsetM;
+        }
+        if (Double.isFinite(floorCamHeightM) && floorCamHeightM > ZERO) {
+            this.floorCamHeightM = floorCamHeightM;
         }
         populatePythonInputs();
     }
@@ -444,6 +461,14 @@ public final class VisionSubsystem implements Subsystem {
 
     public double getCamHeightM() {
         return camHeightM;
+    }
+
+    public double getFloorCamOffsetXM() {
+        return floorCamOffsetXM;
+    }
+
+    public double getFloorCamHeightM() {
+        return floorCamHeightM;
     }
 
     public VisionMode getMode() {
@@ -594,6 +619,30 @@ public final class VisionSubsystem implements Subsystem {
             double tagDistM,
             int primaryTagId,
             int confirmedTagCount) {
+        return processAprilTagObservation(
+                rawBotposeX,
+                rawBotposeY,
+                rawHeadingRad,
+                latencyMs,
+                stalenessMs,
+                tagAreaPercent,
+                tagDistM,
+                primaryTagId,
+                confirmedTagCount,
+                Double.NaN);
+    }
+
+    public boolean processAprilTagObservation(
+            double rawBotposeX,
+            double rawBotposeY,
+            double rawHeadingRad,
+            double latencyMs,
+            long stalenessMs,
+            double tagAreaPercent,
+            double tagDistM,
+            int primaryTagId,
+            int confirmedTagCount,
+            double mt1HeadingRad) {
         robotState.visionMeasurementFresh = false;
         robotState.visionMeasurement.clear();
 
@@ -654,15 +703,20 @@ public final class VisionSubsystem implements Subsystem {
         double wrappedHeadingRad = MathUtil.wrapAngleRad(rawHeadingRad);
         double safeDistM = Math.max(ZERO, tagDistM);
         int safeTagCount = Math.max(ONE_INT, confirmedTagCount);
+        double combinedLatencySec = (latencyMs + (double) stalenessMs) * MILLIS_TO_SECONDS;
+        double validMt1HeadingRad = (safeTagCount >= MIN_MULTI_TAG_COUNT && Double.isFinite(mt1HeadingRad))
+                ? MathUtil.wrapAngleRad(mt1HeadingRad)
+                : Double.NaN;
         robotState.visionMeasurement.set(
                 fieldX,
                 fieldY,
                 wrappedHeadingRad,
-                latencyMs * MILLIS_TO_SECONDS,
+                combinedLatencySec,
                 tagAreaPercent,
                 safeDistM,
                 primaryTagId,
                 safeTagCount,
+                validMt1HeadingRad,
                 true);
         robotState.visionMeasurementFresh = true;
         return true;
@@ -940,10 +994,9 @@ public final class VisionSubsystem implements Subsystem {
             return;
         }
 
-        Pose3D botpose = result.getBotpose_MT2();
-        if (!isPosePopulated(botpose)) {
-            botpose = result.getBotpose();
-        }
+        Pose3D mt2Pose = result.getBotpose_MT2();
+        Pose3D mt1Pose = result.getBotpose();
+        Pose3D botpose = isPosePopulated(mt2Pose) ? mt2Pose : mt1Pose;
         if (!isPosePopulated(botpose)) {
             robotState.visionMeasurement.clear();
             return;
@@ -969,6 +1022,14 @@ public final class VisionSubsystem implements Subsystem {
         int effectiveTagCount = Math.max(
                 ONE_INT,
                 Math.min(confirmedOwnUpCount, result.getBotposeTagCount()));
+        double mt1HeadingRad = Double.NaN;
+        if (effectiveTagCount >= MIN_MULTI_TAG_COUNT && isPosePopulated(mt1Pose)) {
+            YawPitchRollAngles mt1Orient = mt1Pose.getOrientation();
+            double rawMt1YawRad = mt1Orient.getYaw(AngleUnit.RADIANS);
+            if (Double.isFinite(rawMt1YawRad)) {
+                mt1HeadingRad = MathUtil.wrapAngleRad(rawMt1YawRad);
+            }
+        }
 
         processAprilTagObservation(
                 rawX,
@@ -979,7 +1040,8 @@ public final class VisionSubsystem implements Subsystem {
                 tagAreaPercent,
                 tagDistM,
                 bestUpTagId,
-                effectiveTagCount);
+                effectiveTagCount,
+                mt1HeadingRad);
     }
 
     private void readPollenResult(LLResult result) {
@@ -1091,9 +1153,11 @@ public final class VisionSubsystem implements Subsystem {
             allianceSign = SensorConfig.LLROBOT_ALLIANCE_RED_SIGN;
         }
 
+        double activeCamFwdM = (mode == VisionMode.POLLEN_FLOOR) ? floorCamOffsetXM : camOffsetXM;
+        double activeCamHeightM = (mode == VisionMode.POLLEN_FLOOR) ? floorCamHeightM : camHeightM;
         pythonInputs[SensorConfig.LLROBOT_IDX_PITCH_DEG] = currentPitchDeg;
-        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_HEIGHT_M] = camHeightM;
-        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_FWD_M] = camOffsetXM;
+        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_HEIGHT_M] = activeCamHeightM;
+        pythonInputs[SensorConfig.LLROBOT_IDX_CAM_FWD_M] = activeCamFwdM;
         pythonInputs[SensorConfig.LLROBOT_IDX_CAM_SIDE_M] = camOffsetYM;
         pythonInputs[SensorConfig.LLROBOT_IDX_CAL_TRIGGER] = triggerValue;
         pythonInputs[SensorConfig.LLROBOT_IDX_H_MIN] = robotState.calibratedHMin;
