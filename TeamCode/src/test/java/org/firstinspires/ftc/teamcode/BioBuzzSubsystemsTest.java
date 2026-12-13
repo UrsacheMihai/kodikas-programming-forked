@@ -26,6 +26,7 @@ import org.firstinspires.ftc.teamcode.subsystems.RobotState;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.junit.Test;
 import org.kodikas.ftclib.hardware.PowerBudgeter;
+import org.kodikas.ftclib.math.MathUtil;
 import org.kodikas.ftclib.math.Pose2d;
 
 public class BioBuzzSubsystemsTest {
@@ -38,13 +39,16 @@ public class BioBuzzSubsystemsTest {
     private static final int FOUR_INT = 4;
     private static final int EIGHT_INT = 8;
     private static final int TEN_INT = 10;
+    private static final int ELEVEN_INT = 11;
     private static final int TWELVE_INT = 12;
     private static final int TWENTY_INT = 20;
     private static final int THIRTY_INT = 30;
     private static final int FORTY_TWO_INT = 42;
+    private static final int SIXTY_INT = 60;
     private static final long ZERO_LONG = 0L;
     private static final double ZERO_DOUBLE = 0.0;
     private static final double ONE_DOUBLE = 1.0;
+    private static final double DT_FIVE_MS = 0.005;
     private static final double DT_TEN_MS = 0.010;
     private static final double DT_TWENTY_FIVE_MS = 0.025;
     private static final double SIM_STEP_X_M = 0.05;
@@ -67,7 +71,7 @@ public class BioBuzzSubsystemsTest {
     private static final double FAR_SHOT_TARGET_X_M = 3.60;
     private static final String METHOD_GET_VELOCITY = "getVelocity";
     private static final double TEST_AIM_POSE_X_M = 0.65;
-    private static final double TEST_AIM_POSE_Y_M = 1.4366;
+    private static final double TEST_AIM_POSE_Y_M = FieldConfig.HIVE_AUDIENCE_CELL_Y_M;
     private static final double TEST_REAR_HEADING_RAD = Math.PI;
     private static final double DRIVE_FWD_FULL = 1.0;
     private static final double DRIVE_STRAFE_FULL = 1.0;
@@ -81,6 +85,32 @@ public class BioBuzzSubsystemsTest {
     private static final float BLUE_R = 0.10f;
     private static final float BLUE_G = 0.20f;
     private static final float BLUE_B = 0.90f;
+    private static final double THREE_DOUBLE = 3.0;
+    private static final double FOUR_DOUBLE = 4.0;
+    private static final double STRIBECK_AUTO_SPEED_M_PER_S = 0.25;
+    private static final double STRIBECK_ROLLING_WHEEL_VEL_M_PER_S = 0.50;
+    private static final double STRIBECK_TINY_SPEED_M_PER_S = 0.01;
+    private static final double MIDPOINT_POSE_XY_M = 0.50;
+    private static final double MIDPOINT_STEP_X_M = 0.52;
+    private static final double MIDPOINT_RAW_HEADING_RAD = 0.30;
+    private static final double MIDPOINT_VX_M_PER_S = 1.0;
+    private static final double MIDPOINT_OMEGA_RAD_PER_SEC = 4.0;
+    private static final double MIDPOINT_HALF_FACTOR = 0.5;
+    private static final double MIDPOINT_VY_DIFF_MIN = 0.03;
+    private static final double MT1_TEST_HEADING_RAD = 0.12;
+    private static final double MS_TO_SEC = 0.001;
+    private static final double KICK_TEST_DIST_M = 1.65;
+    private static final double KICK_TEST_NOMINAL_RPM = 4920.0;
+    private static final double KICK_TEST_DROOP_RPM = 4400.0;
+    private static final double KICK_TEST_ONE_SAMPLE_FILTERED_RPM = 4790.0;
+    private static final double KICK_TEST_RECOVERED_RPM = 4820.0;
+    private static final double KICK_TEST_HYSTERESIS_RELEASE_RPM = 4850.0;
+    private static final double HIGH_BATTERY_VOLTAGE = 13.6;
+    private static final double SLIGHT_SAG_BATTERY_VOLTAGE = 11.5;
+    private static final double DROOP_MID_BATTERY_VOLTAGE = 10.0;
+    private static final double BROWNOUT_BATTERY_VOLTAGE = 9.4;
+    private static final double TURRET_DEAD_TIME_JUMP_HEADING_RAD = -0.50;
+    private static final double TURRET_SETTLE_CONVERGE_EPS = 1.0e-3;
 
     private static final class MockColorProbe implements IntakeTransferSubsystem.ColorProximityProbe {
 
@@ -551,7 +581,7 @@ public class BioBuzzSubsystemsTest {
                 robot.getIntakeTransfer().getOuttakeMotor().getPriorityTier());
 
         robot.getLocalization().resetPose(TEST_AIM_POSE_X_M, TEST_AIM_POSE_Y_M, ZERO_DOUBLE);
-        state.currentCellPollenCount = TWO_INT + ONE_INT;
+        state.currentCellPollenCount = TWO_INT;
         robot.getIntakeTransfer().setPollenCount(FOUR_INT);
 
         state.shootRequested = true;
@@ -579,7 +609,28 @@ public class BioBuzzSubsystemsTest {
         assertEquals(ONE_INT, state.hiveTipCount);
         assertEquals(ZERO_INT, state.pendingHiveFlipCount);
         assertEquals(FieldConfig.HiveCell.SCORING, state.activeHiveCell);
-        assertEquals(TWO_INT + ONE_INT, state.currentCellPollenCount);
+        assertEquals(ZERO_INT, state.currentCellPollenCount);
+    }
+
+    @Test
+    public void verifyRecordScoredPollenZeroSpilloverAndMultiTipBulkLoop() {
+        RobotState physicalState = new RobotState();
+        FieldConfig.HiveCell initialPhysicalCell = physicalState.activeHiveCell;
+        physicalState.recordScoredPollen(FOUR_INT);
+        assertEquals(FOUR_INT, physicalState.scoredPollenCount);
+        assertTrue(physicalState.hiveTipped);
+        assertEquals(ONE_INT, physicalState.hiveTipCount);
+        assertEquals(ZERO_INT, physicalState.currentCellPollenCount);
+        assertEquals(FieldConfig.getOppositeHiveCell(initialPhysicalCell), physicalState.activeHiveCell);
+
+        RobotState bulkState = new RobotState();
+        FieldConfig.HiveCell initialBulkCell = bulkState.activeHiveCell;
+        bulkState.recordScoredPollen(ELEVEN_INT);
+        assertEquals(ELEVEN_INT, bulkState.scoredPollenCount);
+        assertTrue(bulkState.hiveTipped);
+        assertEquals(TWO_INT, bulkState.hiveTipCount);
+        assertEquals(ZERO_INT, bulkState.currentCellPollenCount);
+        assertEquals(initialBulkCell, bulkState.activeHiveCell);
     }
 
     @Test
@@ -724,6 +775,353 @@ public class BioBuzzSubsystemsTest {
         assertEquals(ZERO_DOUBLE, xmlFlPwr[ZERO_INT], EPS);
         assertEquals(ZERO_DOUBLE, xmlFrPwr[ZERO_INT], EPS);
         assertEquals(ZERO_DOUBLE, xmlBrPwr[ZERO_INT], EPS);
+    }
+
+    @Test
+    public void verifyDrivetrainAutonomousStribeckFeedforwardAndRollingDecay() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        state.turretAssistEnabled = false;
+        state.driveCentricity = ChassisConfig.DriveCentricity.ROBOT_CENTRIC;
+        robot.getDrivetrain().setDriveCommand(
+                STRIBECK_AUTO_SPEED_M_PER_S,
+                ZERO_DOUBLE,
+                ZERO_DOUBLE,
+                false);
+        double uNorm = STRIBECK_AUTO_SPEED_M_PER_S / ChassisConfig.MAX_FREE_SPEED_M_PER_S;
+
+        state.robotVelocity.set(ZERO_DOUBLE, ZERO_DOUBLE, ZERO_DOUBLE);
+        robot.getDrivetrain().compute(DT_TEN_MS);
+        double expectedStationaryPower = ChassisConfig.applyStribeckFeedforward(uNorm, ZERO_DOUBLE);
+        assertEquals(expectedStationaryPower, state.wheelPowerFL, EPS);
+        assertEquals(expectedStationaryPower, state.wheelPowerFR, EPS);
+        assertEquals(expectedStationaryPower, state.wheelPowerBL, EPS);
+        assertEquals(expectedStationaryPower, state.wheelPowerBR, EPS);
+
+        state.robotVelocity.set(STRIBECK_ROLLING_WHEEL_VEL_M_PER_S, ZERO_DOUBLE, ZERO_DOUBLE);
+        robot.getDrivetrain().compute(DT_TEN_MS);
+        double expectedRollingPower = ChassisConfig.applyStribeckFeedforward(
+                uNorm,
+                STRIBECK_ROLLING_WHEEL_VEL_M_PER_S);
+        assertEquals(expectedRollingPower, state.wheelPowerFL, EPS);
+        assertTrue(state.wheelPowerFL < expectedStationaryPower);
+
+        robot.getDrivetrain().setDriveCommand(
+                STRIBECK_TINY_SPEED_M_PER_S,
+                ZERO_DOUBLE,
+                ZERO_DOUBLE,
+                false);
+        state.robotVelocity.set(ZERO_DOUBLE, ZERO_DOUBLE, ZERO_DOUBLE);
+        robot.getDrivetrain().compute(DT_TEN_MS);
+        double tinyNorm = STRIBECK_TINY_SPEED_M_PER_S / ChassisConfig.MAX_FREE_SPEED_M_PER_S;
+        assertTrue(state.wheelPowerFL < ChassisConfig.applyStaticFeedforward(tinyNorm));
+    }
+
+    @Test
+    public void verifyLocalizationMidpointVelocityRotationCompensatesYawRate() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        robot.getLocalization().resetPose(MIDPOINT_POSE_XY_M, MIDPOINT_POSE_XY_M, ZERO_DOUBLE);
+
+        boolean accepted = robot.getLocalization().injectSimulatedOdometry(
+                MIDPOINT_STEP_X_M,
+                MIDPOINT_POSE_XY_M,
+                MIDPOINT_RAW_HEADING_RAD,
+                MIDPOINT_VX_M_PER_S,
+                ZERO_DOUBLE,
+                MIDPOINT_OMEGA_RAD_PER_SEC,
+                DT_TWENTY_FIVE_MS);
+        assertTrue(accepted);
+
+        double midHeadingRad = MathUtil.wrapAngleRad(
+                MIDPOINT_RAW_HEADING_RAD
+                        - MIDPOINT_HALF_FACTOR * MIDPOINT_OMEGA_RAD_PER_SEC * DT_TWENTY_FIVE_MS);
+        double expectedVx = MIDPOINT_VX_M_PER_S * Math.cos(midHeadingRad);
+        double expectedVy = -MIDPOINT_VX_M_PER_S * Math.sin(midHeadingRad);
+        double naiveVy = -MIDPOINT_VX_M_PER_S * Math.sin(MIDPOINT_RAW_HEADING_RAD);
+
+        assertEquals(expectedVx, state.robotVelocity.vx, EPS);
+        assertEquals(expectedVy, state.robotVelocity.vy, EPS);
+        assertTrue(Math.abs(state.robotVelocity.vy - naiveVy) > MIDPOINT_VY_DIFF_MIN);
+    }
+
+    @Test
+    public void verifyVisionMultiTagForwardsMt1HeadingAndCombinedLatencyWhileSingleTagMasksMt1() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        RobotState state = robot.getRobotState();
+        assertFalse(robot.getVision().isBlankoutActive());
+
+        boolean multiAccepted = robot.getVision().processAprilTagObservation(
+                state.pose.x - FieldConfig.FIELD_HALF_METERS,
+                state.pose.y - FieldConfig.FIELD_HALF_METERS,
+                ZERO_DOUBLE,
+                VALID_LATENCY_MS,
+                VALID_STALENESS_MS,
+                VALID_TAG_AREA,
+                VALID_TAG_DIST_M,
+                RED_TAG_ID,
+                TWO_INT,
+                MT1_TEST_HEADING_RAD);
+        assertTrue(multiAccepted);
+        assertTrue(state.visionMeasurementFresh);
+        assertTrue(state.visionMeasurement.valid);
+        assertEquals(TWO_INT, state.visionMeasurement.tagCount);
+        assertEquals(MT1_TEST_HEADING_RAD, state.visionMeasurement.mt1HeadingRad, EPS);
+        assertEquals(
+                (VALID_LATENCY_MS + VALID_STALENESS_MS) * MS_TO_SEC,
+                state.visionMeasurement.latencySeconds,
+                EPS);
+
+        boolean singleAccepted = robot.getVision().processAprilTagObservation(
+                state.pose.x - FieldConfig.FIELD_HALF_METERS,
+                state.pose.y - FieldConfig.FIELD_HALF_METERS,
+                ZERO_DOUBLE,
+                VALID_LATENCY_MS,
+                VALID_STALENESS_MS,
+                VALID_TAG_AREA,
+                VALID_TAG_DIST_M,
+                RED_TAG_ID,
+                ONE_INT,
+                MT1_TEST_HEADING_RAD);
+        assertTrue(singleAccepted);
+        assertEquals(ONE_INT, state.visionMeasurement.tagCount);
+        assertTrue(Double.isNaN(state.visionMeasurement.mt1HeadingRad));
+    }
+
+    @Test
+    public void verifyTurretFlywheelFourSampleFilterHundredPercentRecoveryKickAndFaultInhibit() {
+        double[] leftRpmHolder = new double[] {ZERO_DOUBLE};
+        double[] rightRpmHolder = new double[] {ZERO_DOUBLE};
+        DcMotorEx leftMotor = createMockFlywheelMotor(leftRpmHolder);
+        DcMotorEx rightMotor = createMockFlywheelMotor(rightRpmHolder);
+
+        PowerBudgeter budgeter = new PowerBudgeter(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
+        budgeter.update(TurretConfig.FLYWHEEL_NOMINAL_BATTERY_VOLTAGE);
+        RobotState state = new RobotState();
+        state.batteryVoltage = TurretConfig.FLYWHEEL_NOMINAL_BATTERY_VOLTAGE;
+        state.pose.set(TEST_AIM_POSE_X_M, TEST_AIM_POSE_Y_M, ZERO_DOUBLE);
+        state.activeHiveTarget.set(
+                TEST_AIM_POSE_X_M + TurretConfig.TURRET_PIVOT_OFFSET_X_M + KICK_TEST_DIST_M,
+                TEST_AIM_POSE_Y_M);
+        state.pollenCount = FOUR_INT;
+        state.shootRequested = true;
+
+        TurretSubsystem turret = new TurretSubsystem(
+                leftMotor,
+                rightMotor,
+                null,
+                null,
+                budgeter,
+                state);
+
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertFalse(state.flywheelAtScoringSpeed);
+        assertFalse(state.flywheelFaultDetected);
+        assertEquals(state.shotSolution.flywheelPower, state.commandedFlywheelPower, EPS);
+        assertEquals(
+                TurretConfig.FLYWHEEL_SLEW_PER_SEC,
+                turret.getLeftFlywheel().getMaxSlewRatePerSec(),
+                EPS);
+
+        leftRpmHolder[ZERO_INT] = KICK_TEST_NOMINAL_RPM;
+        rightRpmHolder[ZERO_INT] = KICK_TEST_NOMINAL_RPM;
+        for (int i = ZERO_INT; i < TWENTY_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertTrue(state.flywheelAtScoringSpeed);
+        assertFalse(state.flywheelFaultDetected);
+        assertEquals(state.shotSolution.flywheelPower, state.commandedFlywheelPower, EPS);
+        assertTrue(state.commandedFlywheelPower < ONE_DOUBLE - EPS);
+        assertEquals(
+                TurretConfig.FLYWHEEL_SLEW_PER_SEC,
+                turret.getLeftFlywheel().getMaxSlewRatePerSec(),
+                EPS);
+
+        leftRpmHolder[ZERO_INT] = KICK_TEST_DROOP_RPM;
+        rightRpmHolder[ZERO_INT] = KICK_TEST_DROOP_RPM;
+        turret.readSensors(DT_TEN_MS);
+        turret.compute(DT_TEN_MS);
+        turret.writeActuators();
+        assertEquals(
+                (THREE_DOUBLE * KICK_TEST_NOMINAL_RPM + KICK_TEST_DROOP_RPM) / FOUR_DOUBLE,
+                state.leftFlywheelRpm,
+                EPS);
+        assertEquals(KICK_TEST_ONE_SAMPLE_FILTERED_RPM, state.leftFlywheelRpm, EPS);
+        assertEquals(state.shotSolution.flywheelPower, state.commandedFlywheelPower, EPS);
+
+        for (int i = ZERO_INT; i < THREE_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertEquals(KICK_TEST_DROOP_RPM, state.leftFlywheelRpm, EPS);
+        assertEquals(ONE_DOUBLE, state.commandedFlywheelPower, EPS);
+        assertEquals(ONE_DOUBLE, turret.getLeftFlywheel().getTargetPower(), EPS);
+        assertEquals(ONE_DOUBLE, turret.getRightFlywheel().getTargetPower(), EPS);
+        assertEquals(ONE_DOUBLE, turret.getLeftFlywheel().getLastAppliedPower(), EPS);
+        assertEquals(ZERO_DOUBLE, turret.getLeftFlywheel().getMaxSlewRatePerSec(), EPS);
+
+        leftRpmHolder[ZERO_INT] = KICK_TEST_RECOVERED_RPM;
+        rightRpmHolder[ZERO_INT] = KICK_TEST_RECOVERED_RPM;
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertEquals(KICK_TEST_RECOVERED_RPM, state.leftFlywheelRpm, EPS);
+        assertEquals(ONE_DOUBLE, state.commandedFlywheelPower, EPS);
+        assertEquals(ONE_DOUBLE, turret.getLeftFlywheel().getLastAppliedPower(), EPS);
+        assertEquals(ZERO_DOUBLE, turret.getLeftFlywheel().getMaxSlewRatePerSec(), EPS);
+
+        leftRpmHolder[ZERO_INT] = KICK_TEST_HYSTERESIS_RELEASE_RPM;
+        rightRpmHolder[ZERO_INT] = KICK_TEST_HYSTERESIS_RELEASE_RPM;
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertEquals(KICK_TEST_HYSTERESIS_RELEASE_RPM, state.leftFlywheelRpm, EPS);
+        assertEquals(state.shotSolution.flywheelPower, state.commandedFlywheelPower, EPS);
+        assertEquals(
+                TurretConfig.FLYWHEEL_SLEW_PER_SEC,
+                turret.getLeftFlywheel().getMaxSlewRatePerSec(),
+                EPS);
+
+        rightRpmHolder[ZERO_INT] = STALLED_MOTOR_RPM;
+        for (int i = ZERO_INT; i < FOUR_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            turret.writeActuators();
+        }
+        assertTrue(state.flywheelFaultDetected);
+        assertEquals(state.shotSolution.flywheelPower, state.commandedFlywheelPower, EPS);
+        assertEquals(
+                TurretConfig.FLYWHEEL_SLEW_PER_SEC,
+                turret.getLeftFlywheel().getMaxSlewRatePerSec(),
+                EPS);
+    }
+
+    @Test
+    public void verifyDrivetrainVoltageNormalizationScalesAcrossVoltageAndFallsBackInBrownout() {
+        BioBuzzRobot robot = new BioBuzzRobot(
+                null,
+                new MockColorProbe(),
+                FieldConfig.Alliance.RED,
+                FieldConfig.POSE_NUMBER_GARDEN,
+                true);
+        assertTrue(robot.getPowerBudgeter().isDrivetrainVoltageNormalizationEnabled());
+
+        RobotState state = robot.getRobotState();
+        state.driveCentricity = ChassisConfig.DriveCentricity.ROBOT_CENTRIC;
+        state.turretAssistEnabled = false;
+        robot.getDrivetrain().setDriveCommand(DRIVE_HALF, ZERO_DOUBLE, ZERO_DOUBLE, true);
+
+        double baseWheelPower = ChassisConfig.applyStaticFeedforward(DRIVE_HALF);
+
+        robot.getHubManager().setSimulatedBatteryVoltage(HIGH_BATTERY_VOLTAGE);
+        for (int i = ZERO_INT; i < THIRTY_INT; i++) {
+            robot.tick(DT_TEN_MS);
+        }
+        double appliedHigh = robot.getDrivetrain().getFlMotor().getLastAppliedPower();
+        double expectedHigh = baseWheelPower * (PowerBudgeter.NOMINAL_VOLTAGE / HIGH_BATTERY_VOLTAGE);
+        assertEquals(expectedHigh, appliedHigh, EPS);
+
+        robot.getHubManager().setSimulatedBatteryVoltage(SLIGHT_SAG_BATTERY_VOLTAGE);
+        for (int i = ZERO_INT; i < THIRTY_INT; i++) {
+            robot.tick(DT_TEN_MS);
+        }
+        double appliedSag = robot.getDrivetrain().getFlMotor().getLastAppliedPower();
+        double expectedSag = baseWheelPower * (PowerBudgeter.NOMINAL_VOLTAGE / SLIGHT_SAG_BATTERY_VOLTAGE);
+        assertEquals(expectedSag, appliedSag, EPS);
+        assertEquals(HIGH_BATTERY_VOLTAGE / SLIGHT_SAG_BATTERY_VOLTAGE, appliedSag / appliedHigh, EPS);
+
+        robot.getHubManager().setSimulatedBatteryVoltage(DROOP_MID_BATTERY_VOLTAGE);
+        for (int i = ZERO_INT; i < THIRTY_INT; i++) {
+            robot.tick(DT_TEN_MS);
+        }
+        assertFalse(robot.getPowerBudgeter().isLoadShedActive());
+        assertEquals(
+                baseWheelPower * robot.getPowerBudgeter().getDrivetrainScale(),
+                robot.getDrivetrain().getFlMotor().getLastAppliedPower(),
+                EPS);
+
+        robot.getHubManager().setSimulatedBatteryVoltage(BROWNOUT_BATTERY_VOLTAGE);
+        for (int i = ZERO_INT; i < THIRTY_INT; i++) {
+            robot.tick(DT_TEN_MS);
+        }
+        assertTrue(robot.getPowerBudgeter().isLoadShedActive());
+        assertEquals(
+                baseWheelPower * PowerBudgeter.DRIVETRAIN_MIN_SHED_SCALE,
+                robot.getDrivetrain().getFlMotor().getLastAppliedPower(),
+                EPS);
+    }
+
+    @Test
+    public void verifyTurretEstimatedYawEnforcesServoDeadTimeThenSlewsAndSettles() {
+        PowerBudgeter budgeter = new PowerBudgeter(ChassisConfig.HAS_EXTERNAL_SERVO_POWER_INJECTOR);
+        RobotState state = new RobotState();
+        state.pose.set(TEST_AIM_POSE_X_M, TEST_AIM_POSE_Y_M, ZERO_DOUBLE);
+        state.activeHiveTarget.set(
+                TEST_AIM_POSE_X_M + TurretConfig.TURRET_PIVOT_OFFSET_X_M + KICK_TEST_DIST_M,
+                TEST_AIM_POSE_Y_M);
+
+        TurretSubsystem turret = new TurretSubsystem(budgeter, state);
+        for (int i = ZERO_INT; i < TWO_INT; i++) {
+            turret.readSensors(DT_FIVE_MS);
+            turret.compute(DT_FIVE_MS);
+        }
+        assertEquals(ZERO_DOUBLE, state.estimatedTurretYawRad, EPS);
+
+        state.pose.set(TEST_AIM_POSE_X_M, TEST_AIM_POSE_Y_M, TURRET_DEAD_TIME_JUMP_HEADING_RAD);
+        turret.compute(DT_FIVE_MS);
+        double commandedTargetYaw = state.shotSolution.turretYawRad;
+        assertTrue(commandedTargetYaw > EPS);
+
+        int deadTimeSteps = (int) Math.round(TurretConfig.TURRET_SERVO_DEAD_TIME_SEC / DT_FIVE_MS);
+        for (int i = ZERO_INT; i < deadTimeSteps; i++) {
+            turret.readSensors(DT_FIVE_MS);
+            turret.compute(DT_FIVE_MS);
+            assertEquals(ZERO_DOUBLE, state.estimatedTurretYawRad, EPS);
+        }
+
+        turret.readSensors(DT_FIVE_MS);
+        turret.compute(DT_FIVE_MS);
+        double firstPostDeadTimeYaw = state.estimatedTurretYawRad;
+        double maxSingleStepSlew = TurretConfig.TURRET_ESTIMATED_MAX_SLEW_RAD_PER_SEC * DT_FIVE_MS;
+        assertTrue(firstPostDeadTimeYaw > EPS);
+        assertTrue(firstPostDeadTimeYaw < maxSingleStepSlew);
+        assertTrue(firstPostDeadTimeYaw < commandedTargetYaw);
+
+        double prevYaw = firstPostDeadTimeYaw;
+        for (int i = ZERO_INT; i < SIXTY_INT; i++) {
+            turret.readSensors(DT_TEN_MS);
+            turret.compute(DT_TEN_MS);
+            assertTrue(state.estimatedTurretYawRad >= prevYaw - EPS);
+            assertTrue(state.estimatedTurretYawRad <= commandedTargetYaw + EPS);
+            prevYaw = state.estimatedTurretYawRad;
+        }
+        assertEquals(commandedTargetYaw, state.estimatedTurretYawRad, TURRET_SETTLE_CONVERGE_EPS);
     }
 
     private static DcMotorEx createRecordingMotor(
