@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.firstinspires.ftc.teamcode.config.ChassisConfig;
+import org.firstinspires.ftc.teamcode.config.CalibrationDumpWriter;
 import org.firstinspires.ftc.teamcode.config.FieldConfig;
 import org.firstinspires.ftc.teamcode.config.HardwarePorts;
 import org.firstinspires.ftc.teamcode.config.IntakeConfig;
@@ -36,6 +37,13 @@ import org.junit.rules.TemporaryFolder;
 import org.kodikas.ftclib.ballistics.BallisticProfile;
 import org.kodikas.ftclib.calibration.CameraExtrinsicSolver;
 import org.kodikas.ftclib.calibration.DeadWheelSpinCalibrator;
+import org.kodikas.ftclib.calibration.DriftCompensatedSpinSolver;
+import org.kodikas.ftclib.calibration.DynamicSotmCalibrator;
+import org.kodikas.ftclib.calibration.ImuYawScalarCalibrator;
+import org.kodikas.ftclib.calibration.KinematicArcCameraSolver;
+import org.kodikas.ftclib.calibration.OdometryScaleAndSkewSolver;
+import org.kodikas.ftclib.calibration.OriginReconciliationSolver;
+import org.kodikas.ftclib.calibration.TurretAimCalibrator;
 import org.kodikas.ftclib.math.MathUtil;
 
 public final class CalibrationOpModeTest {
@@ -48,7 +56,7 @@ public final class CalibrationOpModeTest {
     private static final int TWENTY_FOUR_INT = 24;
     private static final int IMU_AUDIT_TICKS = 500;
     private static final int SPIN_SAMPLE_STEPS = 100;
-    private static final int BLANKOUT_CLEAR_TICKS = 8;
+    private static final int BLANKOUT_CLEAR_TICKS = 12;
     private static final int EXPECTED_FMAP_TAG_COUNT = 16;
 
     private static final double ZERO_DOUBLE = 0.0;
@@ -1362,6 +1370,840 @@ public final class CalibrationOpModeTest {
         assertEquals(CalibrationOpMode.COLOR_HEALTH_DEAD_NACK, opMode.getColorI2cHealth());
 
         opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyPage3Stages1To4YawScalarWallRailDriftSpinCornerOriginAndDump()
+            throws IOException {
+        File dumpFile = tempFolder.newFile(DUMP_FILE_NAME);
+        MockPinpointProbe pinpointProbe = new MockPinpointProbe();
+        Gamepad gamepad = new Gamepad();
+
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setDumpFileForTest(dumpFile);
+        opMode.setGamepadForTest(gamepad);
+        opMode.setPinpointProbeForTest(pinpointProbe);
+        opMode.initialize();
+        opMode.startMatch();
+
+        pressRightBumper(opMode, gamepad);
+        pressRightBumper(opMode, gamepad);
+        assertEquals(
+                CalibrationOpMode.InspectorPage.PINPOINT_SPIN_OFFSET_SOLVER,
+                opMode.getActivePage());
+        assertEquals(CalibrationOpMode.PinpointStep.IMU_10S_AUDIT, opMode.getPinpointStep());
+
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isImuAuditRunning());
+        for (int i = ZERO_INT; i < IMU_AUDIT_TICKS; i++) {
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        assertFalse(opMode.isImuAuditRunning());
+        assertTrue(opMode.isImuAuditPassed());
+        assertTrue(opMode.getImuYawScalarCalibrator().getResult().staticAuditPassed);
+
+        pressShare(opMode, gamepad);
+        assertTrue(opMode.isImuRockRunning());
+        pinpointProbe.setState(ZERO_INT, ZERO_INT, Math.toRadians(0.04));
+        opMode.tickLoop(DT_TWENTY_MS);
+        pinpointProbe.setState(ZERO_INT, ZERO_INT, Math.toRadians(-0.04));
+        opMode.tickLoop(DT_TWENTY_MS);
+        pinpointProbe.setState(ZERO_INT, ZERO_INT, ZERO_DOUBLE);
+        opMode.tickLoop(DT_TWENTY_MS);
+        pressShare(opMode, gamepad);
+        assertFalse(opMode.isImuRockRunning());
+        assertTrue(opMode.getImuYawScalarCalibrator().getResult().rockTestPassed);
+
+        for (int i = ZERO_INT; i < 4; i++) {
+            pressSquare(opMode, gamepad);
+        }
+        assertEquals(
+                CalibrationOpMode.PinpointStep.YAW_SCALAR_MULTI_TURN,
+                opMode.getPinpointStep());
+
+        double trueYawScalar = 1.015;
+        int revs = opMode.getYawTargetRevolutions();
+        double rawSpinAngleRad = (revs * TWO_DOUBLE * Math.PI) / trueYawScalar;
+        double startYawHeading = pinpointProbe.getUnwrappedHeadingRad();
+
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isYawScalarRecording());
+        for (int step = ONE_INT; step <= 50; step++) {
+            double h = startYawHeading + rawSpinAngleRad * ((double) step / 50.0);
+            pinpointProbe.setState(ZERO_INT, ZERO_INT, h);
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        pressCross(opMode, gamepad);
+        assertFalse(opMode.isYawScalarRecording());
+
+        double midYawHeading = pinpointProbe.getUnwrappedHeadingRad();
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isYawScalarRecording());
+        for (int step = ONE_INT; step <= 50; step++) {
+            double h = midYawHeading - rawSpinAngleRad * ((double) step / 50.0);
+            pinpointProbe.setState(ZERO_INT, ZERO_INT, h);
+            opMode.tickLoop(DT_TWENTY_MS);
+        }
+        pressCross(opMode, gamepad);
+        assertFalse(opMode.isYawScalarRecording());
+
+        pressCircle(opMode, gamepad);
+        ImuYawScalarCalibrator.YawScalarResult yawRes =
+                opMode.getImuYawScalarCalibrator().getResult();
+        assertTrue(yawRes.scalarPassed);
+        assertEquals(trueYawScalar, opMode.getSnapshot().pinpointYawScalar, EPS);
+
+        pressSquare(opMode, gamepad);
+        assertEquals(
+                CalibrationOpMode.PinpointStep.WALL_RAIL_SCALE_AND_SKEW,
+                opMode.getPinpointStep());
+
+        double trueTicksPerMm = 20.12;
+        double trueFwdSkewRad = 0.007;
+        double trueStrSkewRad = -0.006;
+        double refMm = opMode.getWallRailRefDistMm();
+        double wallHeading = pinpointProbe.getUnwrappedHeadingRad();
+        int encX = pinpointProbe.getEncoderX();
+        int encY = pinpointProbe.getEncoderY();
+
+        assertFalse(opMode.isWallRailStrafeAxis());
+        pressCross(opMode, gamepad);
+        encX += (int) Math.round(refMm * trueTicksPerMm * Math.cos(trueFwdSkewRad));
+        encY += (int) Math.round(-refMm * trueTicksPerMm * Math.sin(trueStrSkewRad));
+        pinpointProbe.setState(encX, encY, wallHeading);
+        pressCross(opMode, gamepad);
+
+        pressCross(opMode, gamepad);
+        encX += (int) Math.round(-refMm * trueTicksPerMm * Math.cos(trueFwdSkewRad));
+        encY += (int) Math.round(refMm * trueTicksPerMm * Math.sin(trueStrSkewRad));
+        pinpointProbe.setState(encX, encY, wallHeading);
+        pressCross(opMode, gamepad);
+
+        pressShare(opMode, gamepad);
+        assertTrue(opMode.isWallRailStrafeAxis());
+
+        pressCross(opMode, gamepad);
+        encX += (int) Math.round(refMm * trueTicksPerMm * Math.sin(trueFwdSkewRad));
+        encY += (int) Math.round(refMm * trueTicksPerMm * Math.cos(trueStrSkewRad));
+        pinpointProbe.setState(encX, encY, wallHeading);
+        pressCross(opMode, gamepad);
+
+        pressCross(opMode, gamepad);
+        encX += (int) Math.round(-refMm * trueTicksPerMm * Math.sin(trueFwdSkewRad));
+        encY += (int) Math.round(-refMm * trueTicksPerMm * Math.cos(trueStrSkewRad));
+        pinpointProbe.setState(encX, encY, wallHeading);
+        pressCross(opMode, gamepad);
+
+        pressCircle(opMode, gamepad);
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult scaleRes =
+                opMode.getOdometryScaleAndSkewSolver().getResult();
+        assertTrue(scaleRes.passed);
+        assertTrue(opMode.getSnapshot().pinpointUseCustomTicksPerMm);
+        assertEquals(trueTicksPerMm, opMode.getSnapshot().pinpointCustomTicksPerMm, 1.0e-3);
+        assertEquals(trueFwdSkewRad, opMode.getSnapshot().pinpointPodSkewFwdRad, EPS);
+        assertEquals(trueStrSkewRad, opMode.getSnapshot().pinpointPodSkewStrRad, EPS);
+
+        for (int i = ZERO_INT; i < 5; i++) {
+            pressSquare(opMode, gamepad);
+        }
+        assertEquals(
+                CalibrationOpMode.PinpointStep.SPIN_TO_SOLVE_OFFSETS,
+                opMode.getPinpointStep());
+
+        double yFwdRotTrueMm = -79.5;
+        double xStrRotTrueMm = -161.2;
+        double ccwDriftVxMmPerSec = 8.0;
+        double ccwDriftVyMmPerSec = -5.0;
+        double cwDriftVxMmPerSec = -4.0;
+        double cwDriftVyMmPerSec = 6.0;
+        double spinAngleRad = 3.0 * TWO_DOUBLE * Math.PI;
+        int spinSteps = 120;
+
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isSpinRecording());
+        double spinHeading0 = pinpointProbe.getUnwrappedHeadingRad();
+        int spinBaseEncX = pinpointProbe.getEncoderX();
+        int spinBaseEncY = pinpointProbe.getEncoderY();
+        double podXMm = ZERO_DOUBLE;
+        double podYMm = ZERO_DOUBLE;
+        double prevPx = ZERO_DOUBLE;
+        double prevPy = ZERO_DOUBLE;
+        double prevTh = spinHeading0;
+        for (int step = ONE_INT; step <= spinSteps; step++) {
+            double t = step * DT_TWENTY_MS;
+            double th = spinHeading0 + spinAngleRad * ((double) step / spinSteps);
+            double px = ccwDriftVxMmPerSec * t
+                    + xStrRotTrueMm * (Math.cos(th) - Math.cos(spinHeading0))
+                    - yFwdRotTrueMm * (Math.sin(th) - Math.sin(spinHeading0));
+            double py = ccwDriftVyMmPerSec * t
+                    + xStrRotTrueMm * (Math.sin(th) - Math.sin(spinHeading0))
+                    + yFwdRotTrueMm * (Math.cos(th) - Math.cos(spinHeading0));
+            double dPx = px - prevPx;
+            double dPy = py - prevPy;
+            double dth = th - prevTh;
+            double ldx = Math.cos(prevTh) * dPx + Math.sin(prevTh) * dPy;
+            double ldy = -Math.sin(prevTh) * dPx + Math.cos(prevTh) * dPy;
+            double s = Math.sin(dth) / dth;
+            double c = (ONE_DOUBLE - Math.cos(dth)) / dth;
+            double denom = s * s + c * c;
+            double bodyDx = (s * ldx + c * ldy) / denom;
+            double bodyDy = (-c * ldx + s * ldy) / denom;
+            podXMm += Math.cos(scaleRes.fwdSkewRad) * bodyDx + Math.sin(scaleRes.fwdSkewRad) * bodyDy;
+            podYMm += -Math.sin(scaleRes.strSkewRad) * bodyDx + Math.cos(scaleRes.strSkewRad) * bodyDy;
+            pinpointProbe.setState(
+                    spinBaseEncX + (int) Math.round(podXMm * scaleRes.ticksPerMmX),
+                    spinBaseEncY + (int) Math.round(podYMm * scaleRes.ticksPerMmY),
+                    th);
+            opMode.tickLoop(DT_TWENTY_MS);
+            prevPx = px;
+            prevPy = py;
+            prevTh = th;
+        }
+        pressCross(opMode, gamepad);
+        assertFalse(opMode.isSpinRecording());
+
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isSpinRecording());
+        double cwHeading0 = pinpointProbe.getUnwrappedHeadingRad();
+        int cwBaseEncX = pinpointProbe.getEncoderX();
+        int cwBaseEncY = pinpointProbe.getEncoderY();
+        podXMm = ZERO_DOUBLE;
+        podYMm = ZERO_DOUBLE;
+        prevPx = ZERO_DOUBLE;
+        prevPy = ZERO_DOUBLE;
+        prevTh = cwHeading0;
+        for (int step = ONE_INT; step <= spinSteps; step++) {
+            double t = step * DT_TWENTY_MS;
+            double th = cwHeading0 - spinAngleRad * ((double) step / spinSteps);
+            double px = cwDriftVxMmPerSec * t
+                    + xStrRotTrueMm * (Math.cos(th) - Math.cos(cwHeading0))
+                    - yFwdRotTrueMm * (Math.sin(th) - Math.sin(cwHeading0));
+            double py = cwDriftVyMmPerSec * t
+                    + xStrRotTrueMm * (Math.sin(th) - Math.sin(cwHeading0))
+                    + yFwdRotTrueMm * (Math.cos(th) - Math.cos(cwHeading0));
+            double dPx = px - prevPx;
+            double dPy = py - prevPy;
+            double dth = th - prevTh;
+            double ldx = Math.cos(prevTh) * dPx + Math.sin(prevTh) * dPy;
+            double ldy = -Math.sin(prevTh) * dPx + Math.cos(prevTh) * dPy;
+            double s = Math.sin(dth) / dth;
+            double c = (ONE_DOUBLE - Math.cos(dth)) / dth;
+            double denom = s * s + c * c;
+            double bodyDx = (s * ldx + c * ldy) / denom;
+            double bodyDy = (-c * ldx + s * ldy) / denom;
+            podXMm += Math.cos(scaleRes.fwdSkewRad) * bodyDx + Math.sin(scaleRes.fwdSkewRad) * bodyDy;
+            podYMm += -Math.sin(scaleRes.strSkewRad) * bodyDx + Math.cos(scaleRes.strSkewRad) * bodyDy;
+            pinpointProbe.setState(
+                    cwBaseEncX + (int) Math.round(podXMm * scaleRes.ticksPerMmX),
+                    cwBaseEncY + (int) Math.round(podYMm * scaleRes.ticksPerMmY),
+                    th);
+            opMode.tickLoop(DT_TWENTY_MS);
+            prevPx = px;
+            prevPy = py;
+            prevTh = th;
+        }
+        pressCircle(opMode, gamepad);
+
+        DriftCompensatedSpinSolver.BidirectionalSpinResult biSpinRes =
+                opMode.getDriftCompensatedSpinSolver().getBidirectionalResult();
+        assertTrue(biSpinRes.passed);
+        assertEquals(yFwdRotTrueMm, opMode.getStage3YFwdRotMm(), MM_TOLERANCE);
+        assertEquals(xStrRotTrueMm, opMode.getStage3XStrRotMm(), MM_TOLERANCE);
+
+        pressSquare(opMode, gamepad);
+        pressSquare(opMode, gamepad);
+        pressSquare(opMode, gamepad);
+        assertEquals(
+                CalibrationOpMode.PinpointStep.CORNER_4_HEADING_COR,
+                opMode.getPinpointStep());
+
+        double dxCorTrueMm = 14.0;
+        double dyCorTrueMm = -9.0;
+        double halfL = ChassisConfig.LENGTH_C1_RETRACTED_MM * 0.5;
+        double halfW = ChassisConfig.CHASSIS_WIDTH_MM * 0.5;
+        double corStartHeading = pinpointProbe.getUnwrappedHeadingRad();
+        double[] stopHeadings = new double[] {
+                corStartHeading,
+                corStartHeading + Math.PI * 0.5,
+                corStartHeading + Math.PI,
+                corStartHeading + 1.5 * Math.PI,
+                corStartHeading + TWO_DOUBLE * Math.PI
+        };
+        pressCross(opMode, gamepad);
+        assertTrue(opMode.isCorOdomSeeded());
+
+        double curGeomX = halfL;
+        double curGeomY = halfW;
+        double prevRotX = curGeomX + Math.cos(corStartHeading) * dxCorTrueMm - Math.sin(corStartHeading) * dyCorTrueMm;
+        double prevRotY = curGeomY + Math.sin(corStartHeading) * dxCorTrueMm + Math.cos(corStartHeading) * dyCorTrueMm;
+        double corPrevTh = corStartHeading;
+        double corPodXMm = ZERO_DOUBLE;
+        double corPodYMm = ZERO_DOUBLE;
+        int corBaseEncX = pinpointProbe.getEncoderX();
+        int corBaseEncY = pinpointProbe.getEncoderY();
+
+        for (int stopIdx = ONE_INT; stopIdx < stopHeadings.length; stopIdx++) {
+            double hStart = stopHeadings[stopIdx - ONE_INT];
+            double hEnd = stopHeadings[stopIdx];
+            boolean endAlongX = Math.abs(Math.cos(hEnd)) >= Math.abs(Math.sin(hEnd));
+            double endGeomX = endAlongX ? halfL : halfW;
+            double endGeomY = endAlongX ? halfW : halfL;
+            double startGeomX = curGeomX;
+            double startGeomY = curGeomY;
+            int subSteps = 20;
+            for (int sub = ONE_INT; sub <= subSteps; sub++) {
+                double frac = (double) sub / subSteps;
+                double th = hStart + (hEnd - hStart) * frac;
+                double gx = startGeomX + (endGeomX - startGeomX) * frac;
+                double gy = startGeomY + (endGeomY - startGeomY) * frac;
+                double rotX = gx + Math.cos(th) * dxCorTrueMm - Math.sin(th) * dyCorTrueMm;
+                double rotY = gy + Math.sin(th) * dxCorTrueMm + Math.cos(th) * dyCorTrueMm;
+                double dPx = rotX - prevRotX;
+                double dPy = rotY - prevRotY;
+                double dth = th - corPrevTh;
+                double ldx = Math.cos(corPrevTh) * dPx + Math.sin(corPrevTh) * dPy;
+                double ldy = -Math.sin(corPrevTh) * dPx + Math.cos(corPrevTh) * dPy;
+                double s = Math.sin(dth) / dth;
+                double c = (ONE_DOUBLE - Math.cos(dth)) / dth;
+                double denom = s * s + c * c;
+                double bodyDx = (s * ldx + c * ldy) / denom;
+                double bodyDy = (-c * ldx + s * ldy) / denom;
+                double corrDsx = Math.cos(scaleRes.fwdSkewRad) * bodyDx + Math.sin(scaleRes.fwdSkewRad) * bodyDy;
+                double corrDsy = -Math.sin(scaleRes.strSkewRad) * bodyDx + Math.cos(scaleRes.strSkewRad) * bodyDy;
+                double dsxMm = corrDsx - opMode.getStage3YFwdRotMm() * dth;
+                double dsyMm = corrDsy + opMode.getStage3XStrRotMm() * dth;
+                corPodXMm += dsxMm;
+                corPodYMm += dsyMm;
+                pinpointProbe.setState(
+                        corBaseEncX + (int) Math.round(corPodXMm * scaleRes.ticksPerMmX),
+                        corBaseEncY + (int) Math.round(corPodYMm * scaleRes.ticksPerMmY),
+                        th);
+                opMode.tickLoop(DT_TWENTY_MS);
+                prevRotX = rotX;
+                prevRotY = rotY;
+                corPrevTh = th;
+            }
+            curGeomX = endGeomX;
+            curGeomY = endGeomY;
+            pressCross(opMode, gamepad);
+        }
+
+        pressCircle(opMode, gamepad);
+        OriginReconciliationSolver.Result corRes =
+                opMode.getOriginReconciliationSolver().getResult();
+        assertTrue(corRes.passed);
+        assertEquals(dxCorTrueMm, corRes.dxCorMm, 0.5);
+        assertEquals(dyCorTrueMm, corRes.dyCorMm, 0.5);
+        assertEquals(opMode.getStage3YFwdRotMm() + corRes.dyCorMm, opMode.getSnapshot().pinpointForwardOffsetMm, 0.5);
+        assertEquals(opMode.getStage3XStrRotMm() + corRes.dxCorMm, opMode.getSnapshot().pinpointStrafeOffsetMm, 0.5);
+
+        pressOptions(opMode, gamepad);
+        assertTrue(opMode.isLastSaveSucceeded());
+        String dumpText = new String(Files.readAllBytes(dumpFile.toPath()), StandardCharsets.UTF_8);
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_DEFAULT_YAW_SCALAR = %.5f;",
+                opMode.getSnapshot().pinpointYawScalar)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_CUSTOM_TICKS_PER_MM = %.6f;",
+                opMode.getSnapshot().pinpointCustomTicksPerMm)));
+        assertTrue(dumpText.contains("public static final boolean PINPOINT_USE_CUSTOM_TICKS_PER_MM = true;"));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_POD_SKEW_FWD_RAD = %.6f;",
+                opMode.getSnapshot().pinpointPodSkewFwdRad)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_POD_SKEW_STR_RAD = %.6f;",
+                opMode.getSnapshot().pinpointPodSkewStrRad)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_FORWARD_POD_SIDEWAYS_OFFSET_MM = %.3f;",
+                opMode.getSnapshot().pinpointForwardOffsetMm)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double PINPOINT_STRAFE_POD_FORWARD_OFFSET_MM = %.3f;",
+                opMode.getSnapshot().pinpointStrafeOffsetMm)));
+
+        opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyPage1KinematicArcCameraSolverScaleGateAndDumpExport() throws IOException {
+        File dumpFile = tempFolder.newFile(DUMP_FILE_NAME);
+        Gamepad gamepad = new Gamepad();
+
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setDumpFileForTest(dumpFile);
+        opMode.setGamepadForTest(gamepad);
+        opMode.initialize();
+        opMode.startMatch();
+
+        opMode.setArcSolveLeverArm(true);
+
+        double xHingeTrue = 0.160;
+        double zHingeTrue = 0.255;
+        double yCamTrue = -0.014;
+        double leverXTrue = 0.024;
+        double leverZTrue = 0.030;
+        double anchorPwm = opMode.getKinematicArcCameraSolver().getAnchorPwm();
+        double datumPitchDeg = 10.0;
+        double slopeDegPerPwm = -350.0;
+        double tagRobotXM = 1.50;
+        double tagRobotYM = 0.0;
+        double tagHeightZM = FieldConfig.HIVE_TAG_UP_Z_M;
+        double tagNormalPitchRad = Math.toRadians(FieldConfig.HIVE_TAG_INWARD_NORMAL_PITCH_DEG);
+        double[] arcPwms = new double[] {0.060, 0.110, 0.170, 0.230};
+
+        for (int i = ZERO_INT; i < arcPwms.length; i++) {
+            double pwm = arcPwms[i];
+            double pitchRad = Math.toRadians(datumPitchDeg + slopeDegPerPwm * (pwm - anchorPwm));
+            double xCam = xHingeTrue + leverXTrue * Math.cos(pitchRad) - leverZTrue * Math.sin(pitchRad);
+            double zCam = zHingeTrue + leverXTrue * Math.sin(pitchRad) + leverZTrue * Math.cos(pitchRad);
+            double dx = tagRobotXM - xCam;
+            double dy = tagRobotYM - yCamTrue;
+            double dz = tagHeightZM - zCam;
+            double cp = Math.cos(pitchRad);
+            double sp = Math.sin(pitchRad);
+            double camRightM = -dy;
+            double camDownM = dx * sp - dz * cp;
+            double camForwardM = dx * cp + dz * sp;
+            double pnpRelPitchRad = pitchRad - tagNormalPitchRad;
+            assertTrue(opMode.recordCameraArcObservation(
+                    pwm,
+                    tagRobotXM,
+                    tagRobotYM,
+                    tagHeightZM,
+                    camRightM,
+                    camDownM,
+                    camForwardM,
+                    pnpRelPitchRad,
+                    tagNormalPitchRad));
+        }
+
+        pressCircle(opMode, gamepad);
+        KinematicArcCameraSolver.ArcCameraResult arcRes =
+                opMode.getKinematicArcCameraSolver().getResult();
+        assertTrue(arcRes.passed);
+        assertTrue(arcRes.leverArmSolved);
+        assertTrue(opMode.isCameraTagScaleRatioValid());
+        assertFalse(opMode.isLastCamScaleGateFailed());
+
+        assertEquals(xHingeTrue, opMode.getSnapshot().limelightHingeXM, EPS);
+        assertEquals(zHingeTrue, opMode.getSnapshot().limelightHingeZM, EPS);
+        assertEquals(leverXTrue, opMode.getSnapshot().limelightLeverXM, EPS);
+        assertEquals(leverZTrue, opMode.getSnapshot().limelightLeverZM, EPS);
+        assertEquals(yCamTrue, opMode.getSnapshot().camOffsetYM, EPS);
+        assertEquals(arcRes.aprilTagXCamM, opMode.getSnapshot().camOffsetXM, EPS);
+        assertEquals(arcRes.aprilTagZCamM, opMode.getSnapshot().camHeightM, EPS);
+        assertEquals(arcRes.floorXCamM, opMode.getSnapshot().floorCamOffsetXM, EPS);
+        assertEquals(arcRes.floorZCamM, opMode.getSnapshot().floorCamHeightM, EPS);
+        assertEquals(arcRes.aprilTagServoPwm, opMode.getSnapshot().limelightAprilTagServoPos, EPS);
+        assertEquals(arcRes.floorServoPwm, opMode.getSnapshot().limelightPollenServoPos, EPS);
+
+        pressOptions(opMode, gamepad);
+        assertTrue(opMode.isLastSaveSucceeded());
+        String dumpText = new String(Files.readAllBytes(dumpFile.toPath()), StandardCharsets.UTF_8);
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M = %.4f;",
+                opMode.getSnapshot().floorCamOffsetXM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_FLOOR_CAMERA_HEIGHT_M = %.4f;",
+                opMode.getSnapshot().floorCamHeightM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_HINGE_X_M = %.4f;",
+                opMode.getSnapshot().limelightHingeXM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_HINGE_Z_M = %.4f;",
+                opMode.getSnapshot().limelightHingeZM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_LEVER_X_M = %.4f;",
+                opMode.getSnapshot().limelightLeverXM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double LIMELIGHT_LEVER_Z_M = %.4f;",
+                opMode.getSnapshot().limelightLeverZM)));
+
+        opMode.resetCameraSolvers();
+        double badScale = 1.23;
+        for (int i = ZERO_INT; i < arcPwms.length; i++) {
+            double pwm = arcPwms[i];
+            double pitchRad = Math.toRadians(datumPitchDeg + slopeDegPerPwm * (pwm - anchorPwm));
+            double xCam = xHingeTrue + leverXTrue * Math.cos(pitchRad) - leverZTrue * Math.sin(pitchRad);
+            double zCam = zHingeTrue + leverXTrue * Math.sin(pitchRad) + leverZTrue * Math.cos(pitchRad);
+            double dx = tagRobotXM - xCam;
+            double dy = tagRobotYM - yCamTrue;
+            double dz = tagHeightZM - zCam;
+            double cp = Math.cos(pitchRad);
+            double sp = Math.sin(pitchRad);
+            double camRightM = -dy * badScale;
+            double camDownM = (dx * sp - dz * cp) * badScale;
+            double camForwardM = (dx * cp + dz * sp) * badScale;
+            assertTrue(opMode.recordCameraArcObservation(
+                    pwm,
+                    tagRobotXM,
+                    tagRobotYM,
+                    tagHeightZM,
+                    camRightM,
+                    camDownM,
+                    camForwardM,
+                    pitchRad - tagNormalPitchRad,
+                    tagNormalPitchRad));
+        }
+        KinematicArcCameraSolver.ArcCameraResult rejectedRes =
+                opMode.solveAndCommitKinematicArcExtrinsics();
+        assertFalse(rejectedRes.passed);
+        assertTrue(opMode.isLastCamScaleGateFailed());
+        assertFalse(opMode.isCameraTagScaleRatioValid());
+
+        opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyPage4FiveParamTurretAimAndDynamicSotmCalibratorsAndDumpExport()
+            throws IOException {
+        File dumpFile = tempFolder.newFile(DUMP_FILE_NAME);
+        Gamepad gamepad = new Gamepad();
+
+        CalibrationOpMode opMode = new CalibrationOpMode();
+        opMode.telemetry = null;
+        opMode.setDumpFileForTest(dumpFile);
+        opMode.setGamepadForTest(gamepad);
+        opMode.initialize();
+        opMode.startMatch();
+
+        pressRightBumper(opMode, gamepad);
+        pressRightBumper(opMode, gamepad);
+        pressRightBumper(opMode, gamepad);
+        assertEquals(
+                CalibrationOpMode.InspectorPage.DISTANCE_SHOT_HOOD_AND_LUT_TUNER,
+                opMode.getActivePage());
+        assertEquals(CalibrationOpMode.Page4Mode.LUT_TUNING, opMode.getPage4Mode());
+
+        gamepad.left_trigger = TRIGGER_EIGHTY;
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.TURRET_AIM_CAL, opMode.getPage4Mode());
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_STRAFE_TEFF, opMode.getPage4Mode());
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_RADIAL_DIAG, opMode.getPage4Mode());
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_SPIN_LATENCY, opMode.getPage4Mode());
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.LUT_TUNING, opMode.getPage4Mode());
+
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.TURRET_AIM_CAL, opMode.getPage4Mode());
+        gamepad.left_trigger = ZERO_FLOAT;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        assertTrue(opMode.getTurretAimCalibrator().isSolvePivotOffsetX());
+        assertTrue(opMode.getTurretAimCalibrator().isSolvePivotOffsetY());
+        pressSquare(opMode, gamepad);
+        assertFalse(opMode.getTurretAimCalibrator().isSolvePivotOffsetX());
+        assertFalse(opMode.getTurretAimCalibrator().isSolvePivotOffsetY());
+        pressSquare(opMode, gamepad);
+        assertTrue(opMode.getTurretAimCalibrator().isSolvePivotOffsetX());
+        assertTrue(opMode.getTurretAimCalibrator().isSolvePivotOffsetY());
+
+        double trueCenterPwm = 0.518;
+        double trueGearRatio = 2.80;
+        double slopeRadPerPwm = Math.toRadians(TurretConfig.TURRET_SERVO_MAX_DEG / trueGearRatio);
+        double truePivotX = -0.062;
+        double truePivotY = 0.015;
+        double trueBacklashHalfRad = 0.006;
+        double[] distancesM = new double[] {0.85, 2.50};
+        double[] headingsDeg = new double[] {-45.0, 0.0, 45.0};
+        int[] approachSigns = new int[] {ONE_INT, -ONE_INT};
+
+        for (int di = ZERO_INT; di < distancesM.length; di++) {
+            double d = distancesM[di];
+            for (int hi = ZERO_INT; hi < headingsDeg.length; hi++) {
+                double theta = Math.toRadians(headingsDeg[hi]);
+                double psi = Math.atan2(
+                        -d * Math.sin(theta) - truePivotY,
+                        d * Math.cos(theta) - truePivotX);
+                for (int si = ZERO_INT; si < approachSigns.length; si++) {
+                    int s = approachSigns[si];
+                    double uPwm = trueCenterPwm + (psi + s * trueBacklashHalfRad) / slopeRadPerPwm;
+                    assertTrue(opMode.recordTurretAimObservation(theta, uPwm, d, s));
+                }
+            }
+        }
+
+        pressCircle(opMode, gamepad);
+        TurretAimCalibrator.TurretCalibrationResult aimRes =
+                opMode.getTurretAimCalibrator().getResult();
+        assertTrue(aimRes.valid);
+        assertEquals(trueCenterPwm, opMode.getSnapshot().turretCenterPwm, EPS);
+        assertEquals(trueGearRatio, opMode.getSnapshot().turretGearRatio, EPS);
+        assertEquals(truePivotX, opMode.getSnapshot().turretPivotOffsetXM, EPS);
+        assertEquals(truePivotY, opMode.getSnapshot().turretPivotOffsetYM, EPS);
+        assertEquals(trueBacklashHalfRad, opMode.getSnapshot().turretBacklashHalfRad, EPS);
+
+        gamepad.left_trigger = TRIGGER_EIGHTY;
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_STRAFE_TEFF, opMode.getPage4Mode());
+        gamepad.left_trigger = ZERO_FLOAT;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        double startTof = opMode.getSnapshot().lutTofSec[ZERO_INT];
+        double deltaTeff = 0.045;
+        double expectedTeff = startTof + deltaTeff;
+        double strafeBias = 0.012;
+        double[] strafeVys = new double[] {0.8, 1.1, -0.8, -1.1};
+        for (int i = ZERO_INT; i < strafeVys.length; i++) {
+            double vy = strafeVys[i];
+            double miss = strafeBias + vy * deltaTeff;
+            assertTrue(opMode.recordSotmStrafeShot(vy, ZERO_DOUBLE, ZERO_DOUBLE, miss));
+        }
+        pressCircle(opMode, gamepad);
+        DynamicSotmCalibrator.StrafeTofResult strafeRes =
+                opMode.getDynamicSotmCalibrator().getStrafeResult();
+        assertTrue(strafeRes.passed);
+        assertEquals(expectedTeff, opMode.getSnapshot().lutTofSec[ZERO_INT], EPS);
+
+        gamepad.left_trigger = TRIGGER_EIGHTY;
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_RADIAL_DIAG, opMode.getPage4Mode());
+        gamepad.left_trigger = ZERO_FLOAT;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        double expectedRadialTau = 0.032;
+        double radialBias = 0.005;
+        double[] radialVxs = new double[] {0.6, 1.0, -0.6, -1.0};
+        for (int i = ZERO_INT; i < radialVxs.length; i++) {
+            double vx = radialVxs[i];
+            double distMiss = radialBias + vx * expectedRadialTau;
+            assertTrue(opMode.recordSotmRadialShot(vx, distMiss));
+        }
+        pressCircle(opMode, gamepad);
+        DynamicSotmCalibrator.RadialDiagnosticResult radialRes =
+                opMode.getDynamicSotmCalibrator().getRadialResult();
+        assertTrue(radialRes.passed);
+        assertTrue(radialRes.contractionVerified);
+        assertTrue(Double.isFinite(opMode.getCommittedRadialHoodLeadTauSec()));
+        assertEquals(expectedRadialTau, opMode.getCommittedRadialHoodLeadTauSec(), EPS);
+
+        gamepad.left_trigger = TRIGGER_EIGHTY;
+        pressShare(opMode, gamepad);
+        assertEquals(CalibrationOpMode.Page4Mode.SOTM_SPIN_LATENCY, opMode.getPage4Mode());
+        gamepad.left_trigger = ZERO_FLOAT;
+        opMode.tickLoop(DT_TWENTY_MS);
+
+        double startTau = opMode.getCommittedServoPhaseLagSec();
+        double deltaTau = 0.025;
+        double expectedTau = startTau + deltaTau;
+        double residualBacklash = 0.004;
+        double spinBias = -0.006;
+        double spinTargetDistM = 1.60;
+        double[] spinOmegas = new double[] {0.8, 1.5, 2.4, -0.8, -1.5, -2.4};
+        for (int i = ZERO_INT; i < spinOmegas.length; i++) {
+            double omega = spinOmegas[i];
+            double r = spinTargetDistM * omega;
+            double s = spinTargetDistM * Math.copySign(ONE_DOUBLE, omega);
+            double miss = spinBias + deltaTau * r + residualBacklash * s;
+            assertTrue(opMode.recordSotmSpinShot(
+                    omega,
+                    ZERO_DOUBLE,
+                    spinTargetDistM,
+                    0.1,
+                    ZERO_DOUBLE,
+                    miss));
+        }
+        pressCircle(opMode, gamepad);
+        DynamicSotmCalibrator.SpinLatencyResult spinRes =
+                opMode.getDynamicSotmCalibrator().getSpinResult();
+        assertTrue(spinRes.passed);
+        assertEquals(expectedTau, opMode.getSnapshot().turretServoPhaseLagSec, EPS);
+        assertEquals(residualBacklash, opMode.getCommittedResidualBacklashRad(), EPS);
+
+        pressOptions(opMode, gamepad);
+        assertTrue(opMode.isLastSaveSucceeded());
+        String dumpText = new String(Files.readAllBytes(dumpFile.toPath()), StandardCharsets.UTF_8);
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_CENTER_PWM = %.4f;",
+                opMode.getSnapshot().turretCenterPwm)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_GEAR_RATIO = %.4f;",
+                opMode.getSnapshot().turretGearRatio)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_PIVOT_OFFSET_X_M = %.4f;",
+                opMode.getSnapshot().turretPivotOffsetXM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_PIVOT_OFFSET_Y_M = %.4f;",
+                opMode.getSnapshot().turretPivotOffsetYM)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_BACKLASH_HALF_RAD = %.5f;",
+                opMode.getSnapshot().turretBacklashHalfRad)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_FEEDER_LATENCY_SEC = %.4f;",
+                opMode.getSnapshot().turretFeederLatencySec)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double TURRET_SERVO_PHASE_LAG_SEC = %.4f;",
+                opMode.getSnapshot().turretServoPhaseLagSec)));
+        assertTrue(dumpText.contains(String.format(
+                Locale.US,
+                "public static final double[] DEFAULT_LUT_TOF_SEC = new double[] {%.3f,",
+                expectedTeff)));
+
+        opMode.stopMatch();
+    }
+
+    @Test
+    public void verifyExpandedCalibrationDumpWriterOutputAndSanitization() {
+        CalibrationDumpWriter.Snapshot snap = new CalibrationDumpWriter.Snapshot();
+        snap.pinpointForwardOffsetMm = -82.345;
+        snap.pinpointStrafeOffsetMm = -164.678;
+        snap.pinpointForwardReversed = true;
+        snap.pinpointStrafeReversed = false;
+        snap.pinpointYawScalar = 1.01234;
+        snap.pinpointCustomTicksPerMm = 20.123456;
+        snap.pinpointUseCustomTicksPerMm = true;
+        snap.pinpointPodSkewFwdRad = 0.007123;
+        snap.pinpointPodSkewStrRad = -0.006456;
+        snap.camOffsetXM = 0.1712;
+        snap.camOffsetYM = -0.0115;
+        snap.camHeightM = 0.2934;
+        snap.floorCamOffsetXM = 0.1845;
+        snap.floorCamHeightM = 0.2412;
+        snap.limelightHingeXM = 0.1591;
+        snap.limelightHingeZM = 0.2517;
+        snap.limelightLeverXM = 0.0234;
+        snap.limelightLeverZM = 0.0298;
+        snap.limelightAprilTagServoPos = 0.0725;
+        snap.limelightPollenServoPos = 0.2275;
+        snap.limelightDatumOffsetDeg = -123.456;
+        snap.limelightServoSpanDeg = 348.750;
+        snap.aprilTagUpPitchDeg = 28.25;
+        snap.pollenDownPitchDeg = -24.75;
+        snap.pollenHMin = 15.0;
+        snap.pollenHMax = 29.0;
+        snap.pollenSMin = 180.0;
+        snap.pollenVMin = 75.0;
+        snap.turretCenterPwm = 0.5125;
+        snap.turretGearRatio = 2.7850;
+        snap.turretPivotOffsetXM = -0.0582;
+        snap.turretPivotOffsetYM = 0.0134;
+        snap.turretBacklashHalfRad = 0.00543;
+        snap.turretFeederLatencySec = 0.0420;
+        snap.turretServoPhaseLagSec = 0.0575;
+        snap.hoodMinClamp = 0.035;
+        snap.hoodMaxClamp = 0.965;
+        snap.plowLiftedPos = 0.2910;
+        snap.plowDeployedPos = 0.5720;
+        snap.lutDistancesM = new double[] {0.80, 1.70, 2.50, 3.40};
+        snap.lutHoodPitches = new double[] {0.15, 0.42, 0.67, 0.89};
+        snap.lutTofSec = new double[] {0.18, 0.35, 0.51, 0.68};
+        snap.lutScoringPowers = new double[] {0.77, 0.83, 0.89, 0.95};
+
+        String dump = CalibrationDumpWriter.formatJavaConstantsDump(snap);
+        assertTrue(dump.contains("public static final double PINPOINT_FORWARD_POD_SIDEWAYS_OFFSET_MM = -82.345;"));
+        assertTrue(dump.contains("public static final double PINPOINT_STRAFE_POD_FORWARD_OFFSET_MM = -164.678;"));
+        assertTrue(dump.contains("public static final GoBildaPinpointDriver.EncoderDirection PINPOINT_FORWARD_DIRECTION = GoBildaPinpointDriver.EncoderDirection.REVERSED;"));
+        assertTrue(dump.contains("public static final GoBildaPinpointDriver.EncoderDirection PINPOINT_STRAFE_DIRECTION = GoBildaPinpointDriver.EncoderDirection.FORWARD;"));
+        assertTrue(dump.contains("public static final double PINPOINT_DEFAULT_YAW_SCALAR = 1.01234;"));
+        assertTrue(dump.contains("public static final double PINPOINT_CUSTOM_TICKS_PER_MM = 20.123456;"));
+        assertTrue(dump.contains("public static final boolean PINPOINT_USE_CUSTOM_TICKS_PER_MM = true;"));
+        assertTrue(dump.contains("public static final double PINPOINT_POD_SKEW_FWD_RAD = 0.007123;"));
+        assertTrue(dump.contains("public static final double PINPOINT_POD_SKEW_STR_RAD = -0.006456;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_CAMERA_FORWARD_OFFSET_M = 0.1712;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_CAMERA_SIDEWAYS_OFFSET_M = -0.0115;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_CAMERA_HEIGHT_M = 0.2934;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M = 0.1845;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_FLOOR_CAMERA_HEIGHT_M = 0.2412;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_HINGE_X_M = 0.1591;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_HINGE_Z_M = 0.2517;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_LEVER_X_M = 0.0234;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_LEVER_Z_M = 0.0298;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_APRILTAG_SERVO_NORM = 0.0725;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_POLLEN_SERVO_NORM = 0.2275;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_SERVO_DATUM_OFFSET_DEG = -123.456;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_SERVO_SPAN_DEG = 348.750;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_APRILTAG_UP_PITCH_DEG = 28.25;"));
+        assertTrue(dump.contains("public static final double LIMELIGHT_POLLEN_DOWN_PITCH_DEG = -24.75;"));
+        assertTrue(dump.contains("public static final double POLLEN_DEFAULT_H_MIN = 15.0;"));
+        assertTrue(dump.contains("public static final double POLLEN_DEFAULT_H_MAX = 29.0;"));
+        assertTrue(dump.contains("public static final double POLLEN_DEFAULT_S_MIN = 180.0;"));
+        assertTrue(dump.contains("public static final double POLLEN_DEFAULT_V_MIN = 75.0;"));
+        assertTrue(dump.contains("public static final double TURRET_CENTER_PWM = 0.5125;"));
+        assertTrue(dump.contains("public static final double TURRET_GEAR_RATIO = 2.7850;"));
+        assertTrue(dump.contains("public static final double TURRET_PIVOT_OFFSET_X_M = -0.0582;"));
+        assertTrue(dump.contains("public static final double TURRET_PIVOT_OFFSET_Y_M = 0.0134;"));
+        assertTrue(dump.contains("public static final double TURRET_BACKLASH_HALF_RAD = 0.00543;"));
+        assertTrue(dump.contains("public static final double TURRET_FEEDER_LATENCY_SEC = 0.0420;"));
+        assertTrue(dump.contains("public static final double TURRET_SERVO_PHASE_LAG_SEC = 0.0575;"));
+        assertTrue(dump.contains("public static final double HOOD_MIN_CLAMP = 0.035;"));
+        assertTrue(dump.contains("public static final double HOOD_MAX_CLAMP = 0.965;"));
+        assertTrue(dump.contains("public static final double[] DEFAULT_LUT_DISTANCES_M = new double[] {0.800, 1.700, 2.500, 3.400};"));
+        assertTrue(dump.contains("public static final double[] DEFAULT_LUT_HOOD_PITCHES = new double[] {0.150, 0.420, 0.670, 0.890};"));
+        assertTrue(dump.contains("public static final double[] DEFAULT_LUT_TOF_SEC = new double[] {0.180, 0.350, 0.510, 0.680};"));
+        assertTrue(dump.contains("public static final double[] DEFAULT_LUT_SCORING_POWERS = new double[] {0.770, 0.830, 0.890, 0.950};"));
+        assertTrue(dump.contains("public static final double PLOW_LIFTED_POSITION = 0.2910;"));
+        assertTrue(dump.contains("public static final double PLOW_DEPLOYED_POSITION = 0.5720;"));
+
+        CalibrationDumpWriter.Snapshot nanSnap = new CalibrationDumpWriter.Snapshot();
+        nanSnap.pinpointCustomTicksPerMm = Double.NaN;
+        nanSnap.pinpointPodSkewFwdRad = Double.NaN;
+        nanSnap.pinpointPodSkewStrRad = Double.NaN;
+        nanSnap.floorCamOffsetXM = Double.NaN;
+        nanSnap.floorCamHeightM = Double.NaN;
+        nanSnap.limelightHingeXM = Double.NaN;
+        nanSnap.limelightHingeZM = Double.NaN;
+        nanSnap.limelightLeverXM = Double.NaN;
+        nanSnap.limelightLeverZM = Double.NaN;
+        nanSnap.turretPivotOffsetXM = Double.NaN;
+        nanSnap.turretPivotOffsetYM = Double.NaN;
+        nanSnap.turretBacklashHalfRad = Double.NaN;
+        nanSnap.turretFeederLatencySec = Double.NaN;
+        nanSnap.turretServoPhaseLagSec = Double.NaN;
+        nanSnap.sanitize();
+
+        assertEquals(SensorConfig.PINPOINT_CUSTOM_TICKS_PER_MM, nanSnap.pinpointCustomTicksPerMm, TIGHT_EPS);
+        assertEquals(SensorConfig.PINPOINT_POD_SKEW_FWD_RAD, nanSnap.pinpointPodSkewFwdRad, TIGHT_EPS);
+        assertEquals(SensorConfig.PINPOINT_POD_SKEW_STR_RAD, nanSnap.pinpointPodSkewStrRad, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M, nanSnap.floorCamOffsetXM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M, nanSnap.floorCamHeightM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_HINGE_X_M, nanSnap.limelightHingeXM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_HINGE_Z_M, nanSnap.limelightHingeZM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_LEVER_X_M, nanSnap.limelightLeverXM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_LEVER_Z_M, nanSnap.limelightLeverZM, TIGHT_EPS);
+        assertEquals(TurretConfig.TURRET_PIVOT_OFFSET_X_M, nanSnap.turretPivotOffsetXM, TIGHT_EPS);
+        assertEquals(TurretConfig.TURRET_PIVOT_OFFSET_Y_M, nanSnap.turretPivotOffsetYM, TIGHT_EPS);
+        assertEquals(TurretConfig.TURRET_BACKLASH_HALF_RAD, nanSnap.turretBacklashHalfRad, TIGHT_EPS);
+        assertEquals(TurretConfig.TURRET_FEEDER_LATENCY_SEC, nanSnap.turretFeederLatencySec, TIGHT_EPS);
+        assertEquals(TurretConfig.TURRET_SERVO_PHASE_LAG_SEC, nanSnap.turretServoPhaseLagSec, TIGHT_EPS);
+
+        CalibrationDumpWriter.Snapshot negSnap = new CalibrationDumpWriter.Snapshot();
+        negSnap.pinpointCustomTicksPerMm = -5.0;
+        negSnap.floorCamHeightM = -0.25;
+        negSnap.limelightHingeZM = -0.10;
+        negSnap.turretBacklashHalfRad = -0.05;
+        negSnap.turretFeederLatencySec = -0.02;
+        negSnap.turretServoPhaseLagSec = -0.01;
+        negSnap.sanitize();
+
+        assertEquals(SensorConfig.PINPOINT_CUSTOM_TICKS_PER_MM, negSnap.pinpointCustomTicksPerMm, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M, negSnap.floorCamHeightM, TIGHT_EPS);
+        assertEquals(SensorConfig.LIMELIGHT_HINGE_Z_M, negSnap.limelightHingeZM, TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, negSnap.turretBacklashHalfRad, TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, negSnap.turretFeederLatencySec, TIGHT_EPS);
+        assertEquals(ZERO_DOUBLE, negSnap.turretServoPhaseLagSec, TIGHT_EPS);
     }
 
     private static DcMotorEx createPowerTrackingMotor(double[] powerHolder) {
