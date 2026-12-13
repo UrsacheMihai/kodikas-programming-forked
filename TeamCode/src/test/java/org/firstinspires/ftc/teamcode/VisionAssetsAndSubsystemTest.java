@@ -84,7 +84,7 @@ public final class VisionAssetsAndSubsystemTest {
     private static final double EXPECTED_BLUE_BALANCE = 2150.0;
     private static final double EXPECTED_LCGAIN = 34.0;
     private static final double EXPECTED_QUALITY_FOCUS = 0.3;
-    private static final double EXPECTED_FIDUCIAL_SIZE = 82.5;
+    private static final double EXPECTED_FIDUCIAL_SIZE = 82.55;
     private static final double EXPECTED_FIDUCIAL_QUALITY = 2.0;
     private static final double EXPECTED_TV_CONF = 0.5;
     private static final double EXPECTED_MARGIN_TV = 0.2;
@@ -108,7 +108,8 @@ public final class VisionAssetsAndSubsystemTest {
     private static final int TELEOP_TICK_COUNT = 20;
 
     private static final double TEST_OMEGA_EXCESS_DEG_PER_SEC = 125.0;
-    private static final double TEST_OMEGA_SAFE_DEG_PER_SEC = 90.0;
+    private static final double TEST_OMEGA_OVER_GATE_DEG_PER_SEC = 65.0;
+    private static final double TEST_OMEGA_SAFE_DEG_PER_SEC = 45.0;
     private static final double TEST_VALID_LATENCY_MS = 35.0;
     private static final double TEST_EXCESS_LATENCY_MS = 140.0;
     private static final long TEST_VALID_STALENESS_MS = 20L;
@@ -117,8 +118,8 @@ public final class VisionAssetsAndSubsystemTest {
     private static final double TEST_TINY_TAG_AREA = 0.05;
     private static final double TEST_TAG_DIST_M = 1.35;
 
-    private static final double TEST_BLUE_RAW_X = 1.07125;
-    private static final double TEST_BLUE_RAW_Y = 0.97125;
+    private static final double TEST_BLUE_RAW_X = 1.10715;
+    private static final double TEST_BLUE_RAW_Y = 1.00715;
     private static final double EXPECTED_BLUE_FIELD_X = 2.90;
     private static final double EXPECTED_BLUE_FIELD_Y = 2.80;
     private static final double TEST_RED_RAW_X = -1.10;
@@ -320,7 +321,8 @@ public final class VisionAssetsAndSubsystemTest {
         assertTrue(source.contains("def calibrate_hsv_from_patch("));
         assertTrue(source.contains("HFOV_DEG = 54.5"));
         assertTrue(source.contains("VFOV_DEG = 42.0"));
-        assertTrue(source.contains("POLLEN_SPHERE_RADIUS_M = 0.0355"));
+        assertTrue(source.contains("POLLEN_SPHERE_RADIUS_M = 0.03556"));
+        assertTrue(source.contains("FIELD_SIZE_M = 3.5857"));
         assertTrue(source.contains("RETICLE_SIZE_PX = 40"));
         assertTrue(source.contains("IQR_MULTIPLIER = 2.5"));
         assertTrue(source.contains("rx = cos_p - sin_p * tan_ay"));
@@ -329,11 +331,11 @@ public final class VisionAssetsAndSubsystemTest {
         assertTrue(source.contains("np.percentile"));
         assertTrue(source.contains("llpython = ["));
         assertTrue(source.contains("LLROBOT_MIN_FIELD_FILTER_LEN = 12"));
-        assertTrue(source.contains("HIVE_CANOPY_MIN_X_M = 1.1205"));
-        assertTrue(source.contains("HIVE_CANOPY_MAX_X_M = 2.5370"));
-        assertTrue(source.contains("HIVE_CANOPY_MIN_Y_M = 1.2540"));
-        assertTrue(source.contains("HIVE_CANOPY_MAX_Y_M = 2.4035"));
-        assertTrue(source.contains("ALLIANCE_MIDLINE_X_M = 1.82875"));
+        assertTrue(source.contains("HIVE_CANOPY_MIN_X_M = 1.08475"));
+        assertTrue(source.contains("HIVE_CANOPY_MAX_X_M = 2.50095"));
+        assertTrue(source.contains("HIVE_CANOPY_MIN_Y_M = 1.21815"));
+        assertTrue(source.contains("HIVE_CANOPY_MAX_Y_M = 2.36755"));
+        assertTrue(source.contains("ALLIANCE_MIDLINE_X_M = 1.79285"));
         assertTrue(source.contains("BALL_MIDLINE_CLEARANCE_M = 0.187795"));
 
         double halfW = TEST_IMAGE_WIDTH * HALF;
@@ -434,6 +436,14 @@ public final class VisionAssetsAndSubsystemTest {
         assertTrue(vision.isBlankoutActive());
         assertFalse(vision.processPollenPythonOutput(samplePollen));
 
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        assertTrue(vision.isBlankoutActive());
+        assertFalse(vision.processPollenPythonOutput(samplePollen));
+
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        assertTrue(vision.isBlankoutActive());
+        assertFalse(vision.processPollenPythonOutput(samplePollen));
+
         vision.readSensors(TEST_DT_TWENTY_FIVE_MS);
         assertFalse(vision.isBlankoutActive());
         assertFalse(robotState.visionPitchBlankoutActive);
@@ -455,6 +465,8 @@ public final class VisionAssetsAndSubsystemTest {
                 TEST_TAG_DIST_M,
                 FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX]));
 
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.readSensors(TEST_DT_FIFTY_MS);
         vision.readSensors(TEST_DT_FIFTY_MS);
         vision.readSensors(TEST_DT_FIFTY_MS);
         vision.readSensors(TEST_DT_TWENTY_FIVE_MS);
@@ -489,6 +501,20 @@ public final class VisionAssetsAndSubsystemTest {
                 TEST_TAG_DIST_M,
                 FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX]);
         assertFalse(acceptedHighSpin);
+        assertFalse(robotState.visionMeasurementFresh);
+        assertFalse(robotState.visionMeasurement.valid);
+
+        robotState.robotVelocity.omega = Math.toRadians(TEST_OMEGA_OVER_GATE_DEG_PER_SEC);
+        boolean acceptedOverGateSpin = vision.processAprilTagObservation(
+                TEST_RED_RAW_X,
+                TEST_RED_RAW_Y,
+                TEST_HEADING_ZERO,
+                TEST_VALID_LATENCY_MS,
+                TEST_VALID_STALENESS_MS,
+                TEST_VALID_TAG_AREA,
+                TEST_TAG_DIST_M,
+                FieldConfig.RED_AUDIENCE_TAG_IDS[FIRST_INDEX]);
+        assertFalse(acceptedOverGateSpin);
         assertFalse(robotState.visionMeasurementFresh);
         assertFalse(robotState.visionMeasurement.valid);
 
@@ -664,6 +690,10 @@ public final class VisionAssetsAndSubsystemTest {
         vision.compute(TEST_DT_FIFTY_MS);
         vision.readSensors(TEST_DT_FIFTY_MS);
         vision.compute(TEST_DT_FIFTY_MS);
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
         vision.writeActuators();
 
         assertFalse(vision.isBlankoutActive());
@@ -709,6 +739,12 @@ public final class VisionAssetsAndSubsystemTest {
                 robotState);
 
         vision.requestHsvCalibration();
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.writeActuators();
+        vision.readSensors(TEST_DT_FIFTY_MS);
+        vision.compute(TEST_DT_FIFTY_MS);
+        vision.writeActuators();
         vision.readSensors(TEST_DT_FIFTY_MS);
         vision.compute(TEST_DT_FIFTY_MS);
         vision.writeActuators();
@@ -1028,6 +1064,9 @@ public final class VisionAssetsAndSubsystemTest {
         JsonObject json = new Gson().fromJson(rawJson, JsonObject.class);
         assertNotNull(json);
 
+        assertEquals(FieldConfig.FIELD_SIZE_METERS, json.get("fieldlength").getAsDouble(), EPSILON);
+        assertEquals(FieldConfig.FIELD_SIZE_METERS, json.get("fieldwidth").getAsDouble(), EPSILON);
+
         JsonArray fiducials = json.getAsJsonArray("fiducials");
         assertNotNull(fiducials);
         assertEquals(FMAP_EXPECTED_TAG_COUNT, fiducials.size());
@@ -1035,12 +1074,14 @@ public final class VisionAssetsAndSubsystemTest {
         double cos30 = Math.cos(Math.toRadians(FieldConfig.HIVE_TILT_ANGLE_DEG));
         double sin30 = Math.sin(Math.toRadians(FieldConfig.HIVE_TILT_ANGLE_DEG));
         boolean[] seen = new boolean[FMAP_EXPECTED_TAG_COUNT];
+        Vec2d expectedPos = new Vec2d();
 
         for (int i = FIRST_INDEX; i < fiducials.size(); i++) {
             JsonObject fid = fiducials.get(i).getAsJsonObject();
             int tagId = fid.get("id").getAsInt();
             assertTrue(tagId >= FMAP_MIN_TAG_ID && tagId <= FMAP_MAX_TAG_ID);
             seen[tagId - FMAP_MIN_TAG_ID] = true;
+            assertEquals(EXPECTED_FIDUCIAL_SIZE, fid.get("size").getAsDouble(), EPSILON);
 
             JsonArray m = fid.getAsJsonArray("transform");
             assertNotNull(m);
@@ -1068,21 +1109,27 @@ public final class VisionAssetsAndSubsystemTest {
                     + c2x * (c0y * c1z - c0z * c1y);
             assertEquals(EXPECTED_ONE_DOUBLE, det, EPSILON);
 
-            assertEquals(sin30, c1z, EPSILON);
-
             boolean isScoring = FieldConfig.classifyHiveTagCell(FieldConfig.Alliance.RED, tagId)
                     == FieldConfig.HiveCell.SCORING
                     || FieldConfig.classifyHiveTagCell(FieldConfig.Alliance.BLUE, tagId)
                     == FieldConfig.HiveCell.SCORING;
+            assertEquals(EXPECTED_ZERO_DOUBLE, c0x, EPSILON);
+            assertEquals(isScoring ? sin30 : -sin30, c0y, EPSILON);
+            assertEquals(-cos30, c0z, EPSILON);
+            assertEquals(isScoring ? EXPECTED_NEG_ONE_DOUBLE : EXPECTED_ONE_DOUBLE, c1x, EPSILON);
+            assertEquals(EXPECTED_ZERO_DOUBLE, c1y, EPSILON);
+            assertEquals(EXPECTED_ZERO_DOUBLE, c1z, EPSILON);
             assertEquals(EXPECTED_ZERO_DOUBLE, c2x, EPSILON);
-            assertEquals(isScoring ? sin30 : -sin30, c2y, EPSILON);
-            assertEquals(-cos30, c2z, EPSILON);
+            assertEquals(isScoring ? cos30 : -cos30, c2y, EPSILON);
+            assertEquals(sin30, c2z, EPSILON);
 
+            double tx = m.get(IDX_M03).getAsDouble();
             double ty = m.get(IDX_M13).getAsDouble();
             double tz = m.get(IDX_M23).getAsDouble();
+            assertTrue(FieldConfig.getHiveTagFieldPositionInto(tagId, expectedPos));
+            assertEquals(expectedPos.x - FieldConfig.HIVE_CENTER_X_M, tx, LOOSE_RECON_EPS);
+            assertEquals(expectedPos.y - FieldConfig.HIVE_CENTER_Y_M, ty, LOOSE_RECON_EPS);
             assertEquals(FieldConfig.HIVE_TAG_UP_Z_M, tz, LOOSE_RECON_EPS);
-            assertEquals(FieldConfig.HIVE_TAG_UP_Y_OFFSET_M, Math.abs(ty), LOOSE_RECON_EPS);
-            assertTrue(m.get(IDX_M03).getAsDouble() != EXPECTED_ZERO_DOUBLE);
         }
 
         for (int i = FIRST_INDEX; i < FMAP_EXPECTED_TAG_COUNT; i++) {

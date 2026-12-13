@@ -59,7 +59,7 @@ public final class CommandsAndTrajectoriesTest {
     private static final float YELLOW_R = 0.90f;
     private static final float YELLOW_G = 0.70f;
     private static final float YELLOW_B = 0.10f;
-    private static final int BLANKOUT_CLEAR_TICKS = 15;
+    private static final int BLANKOUT_CLEAR_TICKS = 25;
     private static final int SLIDE_TEST_TICKS = 30;
     private static final int TRANSIT_SCORE_MAX_TICKS = 2000;
     private static final double MIN_DRIVE_SPEED_M_PER_S = 0.10;
@@ -67,7 +67,7 @@ public final class CommandsAndTrajectoriesTest {
     private static final double RED_MIDLINE_POSE_Y_M = 0.70;
     private static final double LEGAL_NEAR_MIDLINE_BALL_DX_M = 0.02;
     private static final double OPPONENT_HALF_BALL_DX_M = 0.45;
-    private static final double SLIDE_START_X_M = 0.95;
+    private static final double SLIDE_START_X_M = 0.91;
     private static final double SLIDE_START_Y_M = 1.40;
     private static final double SLIDE_BALL_DX_M = 0.25;
     private static final double SLIDE_BALL_DY_M = -0.35;
@@ -114,6 +114,12 @@ public final class CommandsAndTrajectoriesTest {
         RobotState state = robot.getRobotState();
         AutoTrajectories.SoloTrajectorySet solo = AutoTrajectories.buildSolo(FieldConfig.Alliance.RED);
         KodiPathChain path = solo.gardenSweep;
+        for (int i = ZERO_INT; i < path.size(); i++) {
+            KodiPathSegment seg = path.getSegment(i);
+            assertEquals(ZERO_DOUBLE, seg.constraints.minTranslationalSpeedMPerS, EPS);
+            assertEquals(ZERO_DOUBLE, seg.constraints.minTurnStictionOmegaRadPerSec, EPS);
+            assertEquals(PursuitConfig.SETTLE_DWELL_SEC, seg.constraints.settleDwellSec, EPS);
+        }
         FollowPathCommand followCommand = new FollowPathCommand(
                 path,
                 robot.getDrivetrain(),

@@ -45,7 +45,7 @@ public class ConfigAndPersistenceTest {
     private static final int TWO_INT = 2;
     private static final int THREE_INT = 3;
     private static final int EXPECTED_SESSION_KEY_COUNT = 3;
-    private static final int EXPECTED_FIRST_HIVE_TIP_THRESHOLD = 4;
+    private static final int EXPECTED_FIRST_HIVE_TIP_THRESHOLD = 3;
     private static final int EXPECTED_SUBSEQUENT_HIVE_TIP_THRESHOLD = 8;
     private static final int EXPECTED_PORT_COUNT = 15;
     private static final double EXPECTED_CHASSIS_WIDTH_MM = 292.00;
@@ -76,11 +76,11 @@ public class ConfigAndPersistenceTest {
     private static final int RED_SCORING_TAG_SAMPLE = 31;
     private static final int BLUE_AUDIENCE_TAG_SAMPLE = 40;
     private static final int BLUE_SCORING_TAG_SAMPLE = 45;
-    private static final double EXPECTED_FIELD_SIZE_M = 3.6575;
-    private static final double EXPECTED_RED_HIVE_X_M = 1.5051;
-    private static final double EXPECTED_BLUE_HIVE_X_M = 2.1524;
-    private static final double EXPECTED_AUDIENCE_Y_M = 1.4366;
-    private static final double EXPECTED_SCORING_Y_M = 2.2209;
+    private static final double EXPECTED_FIELD_SIZE_M = 3.5857;
+    private static final double EXPECTED_RED_HIVE_X_M = 1.4690;
+    private static final double EXPECTED_BLUE_HIVE_X_M = 2.1167;
+    private static final double EXPECTED_AUDIENCE_Y_M = 1.36985;
+    private static final double EXPECTED_SCORING_Y_M = 2.21585;
     private static final double EXPECTED_APPROACH_MAX_VEL = 0.85;
     private static final double EXPECTED_DEFAULT_MAX_VEL = 1.85;
     private static final int EXPECTED_HIVE_CELL_COUNT = 2;
@@ -88,12 +88,20 @@ public class ConfigAndPersistenceTest {
     private static final int EXPECTED_GARDEN_POLLEN_COUNT = 4;
     private static final int EXPECTED_HIVE_NECTAR_COUNT = 3;
     private static final int EXPECTED_ALLIANCE_AREA_NECTAR_COUNT = 5;
-    private static final double EXPECTED_GARDEN_WIDTH_M = 0.5840;
-    private static final double EXPECTED_GARDEN_DEPTH_M = 0.0510;
-    private static final double EXPECTED_LOADING_ZONE_WIDTH_M = 0.5840;
-    private static final double EXPECTED_LOADING_ZONE_DEPTH_M = 0.2795;
-    private static final double EXPECTED_HIVE_WIDTH_M = 1.2565;
-    private static final double EXPECTED_HIVE_DEPTH_M = 0.9895;
+    private static final double EXPECTED_GARDEN_WIDTH_M = 0.5887;
+    private static final double EXPECTED_GARDEN_DEPTH_M = 0.0508;
+    private static final double EXPECTED_LOADING_ZONE_WIDTH_M = 0.5764;
+    private static final double EXPECTED_LOADING_ZONE_DEPTH_M = 0.2794;
+    private static final double EXPECTED_HIVE_WIDTH_M = 1.2562;
+    private static final double EXPECTED_HIVE_DEPTH_M = 0.9894;
+    private static final double EXPECTED_HIVE_OPENING_CENTER_Z_M = 1.4737;
+    private static final double EXPECTED_APRILTAG_SIZE_M = 0.08255;
+    private static final double EXPECTED_POLLEN_DIAMETER_M = 0.07112;
+    private static final double EXPECTED_NECTAR_DIAMETER_M = 0.09195;
+    private static final double EXPECTED_HIVE_TAG_OFFSET_X_INNER_M = 0.15875;
+    private static final double EXPECTED_HIVE_TAG_UP_Y_OFFSET_M = 0.33278;
+    private static final double EXPECTED_FLOWER_RED_AUDIENCE_X_M = 0.06464;
+    private static final double EXPECTED_RED_LOADING_ZONE_Y_M = 2.6883;
     private static final double EXPECTED_HIVE_CELL_WIDTH_M = 0.5080;
     private static final double EXPECTED_HIVE_CELL_DEPTH_M = 0.3058;
     private static final double EXPECTED_HIVE_CELL_SEP_M = 0.4785;
@@ -107,10 +115,10 @@ public class ConfigAndPersistenceTest {
     private static final double TEST_POS_HALF_POWER = 0.50;
     private static final double TEST_NEG_QUARTER_POWER = -0.25;
     private static final double TEST_OVERDRIVE_POWER = 1.50;
-    private static final double EXPECTED_CANOPY_MIN_X = 1.1205;
-    private static final double EXPECTED_CANOPY_MAX_X = 2.5370;
-    private static final double EXPECTED_CANOPY_MIN_Y = 1.2540;
-    private static final double EXPECTED_CANOPY_MAX_Y = 2.4035;
+    private static final double EXPECTED_CANOPY_MIN_X = 1.08475;
+    private static final double EXPECTED_CANOPY_MAX_X = 2.50095;
+    private static final double EXPECTED_CANOPY_MIN_Y = 1.21815;
+    private static final double EXPECTED_CANOPY_MAX_Y = 2.36755;
     private static final double CANOPY_MARGIN_EPS = 0.001;
     private static final double DUMP_TEST_FWD_MM = -81.25;
     private static final double DUMP_TEST_CAM_HEIGHT_M = 0.295;
@@ -122,6 +130,7 @@ public class ConfigAndPersistenceTest {
     private static final double EXPECTED_PLOW_DEPLOYED_POS = 0.565;
     private static final double EXPECTED_PLOW_STOWED_US = 1070.0;
     private static final double EXPECTED_PLOW_DEPLOYED_US = 1630.0;
+    private static final double EXPECTED_VISION_MAX_OMEGA_DEG_PER_SEC = 60.0;
 
     private static final String EXPECTED_DEFAULT_DUMP_PATH = "/sdcard/config/calibration_dump.txt";
     private static final String EXPECTED_DEFAULT_SESSION_PATH = "/sdcard/config/match_state.json";
@@ -404,6 +413,14 @@ public class ConfigAndPersistenceTest {
         assertEquals(EXPECTED_HIVE_CELL_WIDTH_M, FieldConfig.HIVE_CELL_WIDTH_M, EPS);
         assertEquals(EXPECTED_HIVE_CELL_DEPTH_M, FieldConfig.HIVE_CELL_DEPTH_M, EPS);
         assertEquals(EXPECTED_HIVE_CELL_SEP_M, FieldConfig.HIVE_CELL_SEPARATION_M, EPS);
+        assertEquals(EXPECTED_HIVE_OPENING_CENTER_Z_M, FieldConfig.HIVE_OPENING_CENTER_Z_M, EPS);
+        assertEquals(EXPECTED_APRILTAG_SIZE_M, FieldConfig.APRILTAG_SIZE_M, EPS);
+        assertEquals(EXPECTED_POLLEN_DIAMETER_M, FieldConfig.POLLEN_DIAMETER_M, EPS);
+        assertEquals(EXPECTED_NECTAR_DIAMETER_M, FieldConfig.NECTAR_DIAMETER_M, EPS);
+        assertEquals(EXPECTED_HIVE_TAG_OFFSET_X_INNER_M, FieldConfig.HIVE_TAG_OFFSET_X_INNER_M, EPS);
+        assertEquals(EXPECTED_HIVE_TAG_UP_Y_OFFSET_M, FieldConfig.HIVE_TAG_UP_Y_OFFSET_M, EPS);
+        assertEquals(EXPECTED_FLOWER_RED_AUDIENCE_X_M, FieldConfig.FLOWER_RED_AUDIENCE_X_M, EPS);
+        assertEquals(EXPECTED_RED_LOADING_ZONE_Y_M, FieldConfig.RED_LOADING_ZONE_Y_M, EPS);
         assertEquals(Math.PI, FieldConfig.FLOWER_RED_AUDIENCE_ENTRY_HEADING_RAD, EPS);
         assertEquals(Math.PI * HALF, FieldConfig.FLOWER_RED_SCORING_ENTRY_HEADING_RAD, EPS);
         assertEquals(-Math.PI * HALF, FieldConfig.FLOWER_BLUE_AUDIENCE_ENTRY_HEADING_RAD, EPS);
@@ -419,6 +436,20 @@ public class ConfigAndPersistenceTest {
         PathConstraints flowerConstraints = PursuitConfig.createFlowerApproachConstraints();
         assertEquals(EXPECTED_DEFAULT_MAX_VEL, defaultConstraints.maxVelMPerS, EPS);
         assertEquals(EXPECTED_APPROACH_MAX_VEL, flowerConstraints.maxVelMPerS, EPS);
+        assertEquals(ZERO_DOUBLE, defaultConstraints.minTranslationalSpeedMPerS, EPS);
+        assertEquals(ZERO_DOUBLE, defaultConstraints.minTurnStictionOmegaRadPerSec, EPS);
+        assertEquals(PursuitConfig.SETTLE_DWELL_SEC, defaultConstraints.settleDwellSec, EPS);
+        assertEquals(ZERO_DOUBLE, flowerConstraints.minTranslationalSpeedMPerS, EPS);
+        assertEquals(ZERO_DOUBLE, flowerConstraints.minTurnStictionOmegaRadPerSec, EPS);
+        assertEquals(PursuitConfig.SETTLE_DWELL_SEC, flowerConstraints.settleDwellSec, EPS);
+        assertEquals(
+                EXPECTED_VISION_MAX_OMEGA_DEG_PER_SEC,
+                SensorConfig.VISION_MAX_OMEGA_DEG_PER_SEC,
+                EPS);
+        assertEquals(
+                Math.toRadians(EXPECTED_VISION_MAX_OMEGA_DEG_PER_SEC),
+                SensorConfig.VISION_MAX_OMEGA_RAD_PER_SEC,
+                EPS);
     }
 
     @Test
