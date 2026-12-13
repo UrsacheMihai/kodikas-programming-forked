@@ -49,6 +49,13 @@ import org.kodikas.ftclib.ballistics.BallisticProfile;
 import org.kodikas.ftclib.ballistics.SotmSolver;
 import org.kodikas.ftclib.calibration.CameraExtrinsicSolver;
 import org.kodikas.ftclib.calibration.DeadWheelSpinCalibrator;
+import org.kodikas.ftclib.calibration.DriftCompensatedSpinSolver;
+import org.kodikas.ftclib.calibration.DynamicSotmCalibrator;
+import org.kodikas.ftclib.calibration.ImuYawScalarCalibrator;
+import org.kodikas.ftclib.calibration.KinematicArcCameraSolver;
+import org.kodikas.ftclib.calibration.OdometryScaleAndSkewSolver;
+import org.kodikas.ftclib.calibration.OriginReconciliationSolver;
+import org.kodikas.ftclib.calibration.TurretAimCalibrator;
 import org.kodikas.ftclib.hardware.CachedMotor;
 import org.kodikas.ftclib.hardware.CachedServo;
 import org.kodikas.ftclib.hardware.KodiOpMode;
@@ -95,7 +102,10 @@ public final class CalibrationOpMode extends KodiOpMode {
         IMU_10S_AUDIT,
         PUSH_FORWARD_POLARITY,
         PUSH_LEFT_POLARITY,
-        SPIN_TO_SOLVE_OFFSETS
+        SPIN_TO_SOLVE_OFFSETS,
+        YAW_SCALAR_MULTI_TURN,
+        WALL_RAIL_SCALE_AND_SKEW,
+        CORNER_4_HEADING_COR
     }
 
     public enum LutField {
@@ -103,6 +113,14 @@ public final class CalibrationOpMode extends KodiOpMode {
         SCORING_POWER,
         TOF_SEC,
         DISTANCE_M
+    }
+
+    public enum Page4Mode {
+        LUT_TUNING,
+        TURRET_AIM_CAL,
+        SOTM_STRAFE_TEFF,
+        SOTM_RADIAL_DIAG,
+        SOTM_SPIN_LATENCY
     }
 
     public interface PinpointProbe {
@@ -177,9 +195,9 @@ public final class CalibrationOpMode extends KodiOpMode {
     public static final String PP_HEALTH_FAULT_X_POD = "FAULT_X_POD_NOT_DETECTED";
     public static final String PP_HEALTH_FAULT_Y_POD = "FAULT_Y_POD_NOT_DETECTED";
     public static final String PP_HEALTH_FAULT_IMU_RUNAWAY = "FAULT_IMU_RUNAWAY";
-    public static final String PP_HEALTH_DEAD_NACK = "DEAD_NACK_CHECK_I2C0_NOT_DIGITAL_PORT_AND_HUB";
+    public static final String PP_HEALTH_DEAD_NACK = "DEAD_NACK_CHECK_I2C1_NOT_DIGITAL_PORT_AND_HUB";
     public static final String COLOR_HEALTH_OK_40HZ = "OK_40HZ";
-    public static final String COLOR_HEALTH_DEAD_NACK = "DEAD_NACK_CHECK_I2C1_AND_HUB";
+    public static final String COLOR_HEALTH_DEAD_NACK = "DEAD_NACK_CHECK_I2C0_AND_HUB";
     public static final int PINPOINT_EXPECTED_DEVICE_ID = 2;
 
     private static final InspectorPage[] PAGES = InspectorPage.values();
@@ -187,11 +205,13 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final MotorTarget[] MOTOR_TARGETS = MotorTarget.values();
     private static final PinpointStep[] PINPOINT_STEPS = PinpointStep.values();
     private static final LutField[] LUT_FIELDS = LutField.values();
+    private static final Page4Mode[] PAGE4_MODES = Page4Mode.values();
 
     private static final int ZERO_INT = 0;
     private static final int ONE_INT = 1;
     private static final int TWO_INT = 2;
     private static final int THREE_INT = 3;
+    private static final int NEG_ONE_INT = -1;
     private static final int INVALID_TAG_ID = -1;
     private static final int FMAP_MATRIX_LEN = 16;
     private static final int ASSET_READ_BUF_SIZE = 4096;
@@ -206,6 +226,9 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final int COLOR_REPROBE_INTERVAL_POLLS = 20;
     private static final int SCRATCH_DIGITS_LEN = 24;
     private static final int TEL_SB_CAPACITY = 96;
+    private static final int TEL_SOLVER_SB_CAPACITY = 256;
+    private static final int DEFAULT_YAW_REVOLUTIONS = 5;
+    private static final int MAX_YAW_REVOLUTIONS = 10;
     private static final int MAX_FORMAT_DECIMALS = 6;
     private static final long ZERO_LONG = 0L;
     private static final long ONE_LONG = 1L;
@@ -249,6 +272,23 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final double SERVO_CENTER_NORM = 0.50;
     private static final double TURRET_CENTER_MIN_PWM = 0.10;
     private static final double TURRET_CENTER_MAX_PWM = 0.90;
+    private static final double DEFAULT_WALL_RAIL_TILES = 4.0;
+    private static final double WALL_RAIL_TILE_STEP_MM =
+            FieldConfig.TILE_INNER_PITCH_METERS * ChassisConfig.MM_PER_METER;
+    private static final double WALL_RAIL_FINE_STEP_MM = 10.0;
+    private static final double MAX_WALL_RAIL_DIST_MM = 3600.0;
+    private static final double SE2_SMALL_ANGLE_RAD = 1.0e-5;
+    private static final double SIX_DOUBLE = 6.0;
+    private static final double TWENTY_FOUR_DOUBLE = 24.0;
+    private static final double PERCENT_SCALE = 100.0;
+    private static final double COR_CLOSURE_ANGLE_TOL_RAD = Math.toRadians(20.0);
+    private static final double TAG_SIZE_MM = FieldConfig.APRILTAG_SIZE_M * ChassisConfig.MM_PER_METER;
+    private static final double MS_PER_SEC = 1000.0;
+    private static final double SOTM_CAL_DRIVE_MAX_POWER = 0.55;
+    private static final double SOTM_MISS_COARSE_STEP_M = 0.05;
+    private static final double SOTM_MISS_FINE_STEP_M = 0.01;
+    private static final double SOTM_MISS_MAX_ABS_M = 1.0;
+    private static final double MIN_RADIAL_DIST_EPS_M = 1.0e-4;
 
     private static final int RGB_CHANNEL_COUNT = 3;
     private static final int IDX_RED = 0;
@@ -345,6 +385,60 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final String ENC_H_PREFIX = " H=";
     private static final String DRIVE_SWAP_ACTIVE_TEXT = "FL<->BL_FR<->BR_ACTIVE";
     private static final String DRIVE_SWAP_DIRECT_TEXT = "DIRECT_NO_SWAP";
+    private static final char SPACE_CHAR = ' ';
+    private static final String STATUS_IDLE = "IDLE";
+    private static final String STATUS_ROCK = "ROCK";
+    private static final String STATUS_STR = "STR";
+    private static final String STATUS_CORNER = "CORNER";
+    private static final String STATUS_FID = "FID";
+    private static final String PREFIX_N_EQ = "N=";
+    private static final String PREFIX_OPT = " Opt=";
+    private static final String PREFIX_SC = " Sc=";
+    private static final String PREFIX_ASYM = " Asym=";
+    private static final String PREFIX_TILT = "% Tilt=";
+    private static final String PREFIX_REF = " Ref=";
+    private static final String PREFIX_RUNS = " Runs=";
+    private static final String PREFIX_KXY = " k=";
+    private static final String PREFIX_SKEW = " Skew=";
+    private static final String PREFIX_S_STATE = "S=";
+    private static final String PREFIX_BI_STATE = " Bi=";
+    private static final String PREFIX_RMS = " Rms=";
+    private static final String PREFIX_SPR = " Spr=";
+    private static final String PREFIX_CREEP = " Creep=";
+    private static final String PREFIX_N_SPACE = " N=";
+    private static final String PREFIX_DXDY = " d=";
+    private static final String PREFIX_CLS = " Cls=";
+    private static final String STATUS_SCALE_ERR = "SCALE_ERR";
+    private static final String PREFIX_SC_EQ = " Sc=";
+    private static final String PREFIX_R2_EQ = " R2=";
+    private static final String PREFIX_H_PAREN = " H=(";
+    private static final String PREFIX_L_PAREN = ") L=(";
+    private static final String PREFIX_UP_PAREN = ") UP=(";
+    private static final String PREFIX_DN_PAREN = ") DN=(";
+    private static final String UNIT_MM_SLASH = "mm";
+    private static final String PREFIX_D_EQ = " D=";
+    private static final String PREFIX_SIGN_EQ = "m s=";
+    private static final String PREFIX_C_EQ = " C=";
+    private static final String PREFIX_K_EQ = " k=";
+    private static final String PREFIX_GR_EQ = " GR=";
+    private static final String PREFIX_P_PAREN = " P=(";
+    private static final String PREFIX_BL_EQ = ") BL=";
+    private static final String PREFIX_MISS_EQ = " miss=";
+    private static final String PREFIX_VY_EQ = "m vy=";
+    private static final String PREFIX_VX_EQ = "m vx=";
+    private static final String PREFIX_OMEGA_EQ = "m w=";
+    private static final String PREFIX_TEFF_EQ = " Teff=";
+    private static final String PREFIX_DT_EQ = "s dT=";
+    private static final String PREFIX_L_EQ = " L=";
+    private static final String PREFIX_DTRAD_EQ = " dTrad=";
+    private static final String PREFIX_TAUH_EQ = "s tauH=";
+    private static final String PREFIX_TAU_EQ = " tau=";
+    private static final String PREFIX_DTAU_EQ = "ms dTau=";
+    private static final String PREFIX_BL_MS = "ms BL=";
+    private static final String UNIT_M_SPACE = "m ";
+    private static final String UNIT_S_RMS = "s Rms=";
+    private static final String UNIT_DEG_R2 = "deg R2=";
+    private static final String UNIT_DEG_RMS = "deg Rms=";
 
     private static final String TEL_PAGE = "Page";
     private static final String TEL_DUMP = "DumpSaved";
@@ -368,6 +462,7 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final String TEL_LIVE_XCAM = "LiveXCamM";
     private static final String TEL_CAM_OBS = "CamObs";
     private static final String TEL_CAM_R2 = "CamPitchR2";
+    private static final String TEL_CAM_ARC = "CamArc";
     private static final String TEL_POLLEN_SEEN = "PollenSeen";
     private static final String TEL_POLLEN_COUNT = "PollenCount";
     private static final String TEL_POLLEN_DIST = "PollenDistM";
@@ -415,6 +510,10 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final String TEL_STR_MM = "StrOffMm";
     private static final String TEL_R2_FWD = "R2Fwd";
     private static final String TEL_R2_STR = "R2Str";
+    private static final String TEL_YAW_CAL = "YawCal";
+    private static final String TEL_WALL_CAL = "WallCal";
+    private static final String TEL_DRIFT_SPIN = "DriftSpin";
+    private static final String TEL_COR_ORIGIN = "CorOrigin";
 
     private static final String TEL_DIST_HIVE = "DistToHiveM";
     private static final String TEL_CANOPY = "UnderHiveCanopy";
@@ -430,6 +529,11 @@ public final class CalibrationOpMode extends KodiOpMode {
     private static final String TEL_FLY_READY = "Ready";
     private static final String TEL_FLY_POL = "PolarityWarn";
     private static final String TEL_FEED_GATE = "FeedGate";
+    private static final String TEL_P4_MODE = "Page4Mode";
+    private static final String TEL_TURRET_AIM_CAL = "TurretAimCal";
+    private static final String TEL_SOTM_STRAFE = "SotmStrafe";
+    private static final String TEL_SOTM_RADIAL = "SotmRadial";
+    private static final String TEL_SOTM_SPIN = "SotmSpin";
 
     private static final class HardwarePinpointProbe implements PinpointProbe {
 
@@ -782,11 +886,22 @@ public final class CalibrationOpMode extends KodiOpMode {
     }
 
     private final DeadWheelSpinCalibrator deadWheelCalibrator = new DeadWheelSpinCalibrator();
+    private final ImuYawScalarCalibrator imuYawScalarCalibrator = new ImuYawScalarCalibrator();
+    private final OdometryScaleAndSkewSolver odometryScaleAndSkewSolver =
+            new OdometryScaleAndSkewSolver();
+    private final DriftCompensatedSpinSolver driftSpinSolver = new DriftCompensatedSpinSolver();
+    private final OriginReconciliationSolver originReconciliationSolver =
+            new OriginReconciliationSolver();
     private final CameraExtrinsicSolver cameraExtrinsicSolver = new CameraExtrinsicSolver();
+    private final KinematicArcCameraSolver kinematicArcCameraSolver =
+            new KinematicArcCameraSolver();
+    private final TurretAimCalibrator turretAimCalibrator = new TurretAimCalibrator();
+    private final DynamicSotmCalibrator dynamicSotmCalibrator = new DynamicSotmCalibrator();
     private final RobotState robotState = new RobotState();
 
     private final double[] scratchExtrinsicBuf = new double[EXTRINSIC_BUF_LEN];
     private final double[] scratchLiveTagMetrics = new double[LIVE_TAG_METRICS_LEN];
+    private final double[] scratchDeskew2 = new double[TWO_INT];
     private final float[] scratchRgb = new float[RGB_CHANNEL_COUNT];
     private final float[] scratchHsv = new float[RGB_CHANNEL_COUNT];
     private final char[] scratchDigits = new char[SCRATCH_DIGITS_LEN];
@@ -812,6 +927,15 @@ public final class CalibrationOpMode extends KodiOpMode {
     private final StringBuilder sbDriveFr = new StringBuilder(TEL_SB_CAPACITY);
     private final StringBuilder sbDriveBl = new StringBuilder(TEL_SB_CAPACITY);
     private final StringBuilder sbDriveBr = new StringBuilder(TEL_SB_CAPACITY);
+    private final StringBuilder sbYawCal = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbWallCal = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbDriftSpin = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbCorOrigin = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbCamArc = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbTurretAimCal = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbSotmStrafe = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbSotmRadial = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
+    private final StringBuilder sbSotmSpin = new StringBuilder(TEL_SOLVER_SB_CAPACITY);
 
     private File dumpFile = new File(CalibrationDumpWriter.DEFAULT_DUMP_PATH);
     private CalibrationDumpWriter.Snapshot snapshot = new CalibrationDumpWriter.Snapshot();
@@ -871,6 +995,7 @@ public final class CalibrationOpMode extends KodiOpMode {
     private ServoTarget selectedServo = ServoTarget.NONE;
     private MotorTarget selectedMotor = MotorTarget.ALL_STOP;
     private PinpointStep pinpointStep = PinpointStep.IMU_10S_AUDIT;
+    private Page4Mode page4Mode = Page4Mode.LUT_TUNING;
     private int lutKnotIndex = ZERO_INT;
     private LutField lutField = LutField.HOOD_PITCH;
     private boolean lastSaveSucceeded = false;
@@ -909,6 +1034,17 @@ public final class CalibrationOpMode extends KodiOpMode {
     private double liveTagYawDeg = ZERO_DOUBLE;
     private double liveZCamM = SensorConfig.LIMELIGHT_CAMERA_HEIGHT_M;
     private double liveXCamM = SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M;
+    private boolean arcSolveLeverArm = true;
+    private double committedFloorCamOffsetXM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M;
+    private double committedFloorCamHeightM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M;
+    private double committedHingeXM = SensorConfig.LIMELIGHT_HINGE_X_M;
+    private double committedHingeZM = SensorConfig.LIMELIGHT_HINGE_Z_M;
+    private double committedLeverXM = SensorConfig.LIMELIGHT_LEVER_X_M;
+    private double committedLeverZM = SensorConfig.LIMELIGHT_LEVER_Z_M;
+    private double committedArcAnchorDatumPitchDeg = ZERO_DOUBLE;
+    private double committedArcPitchSlopeDegPerPwm =
+            SensorConfig.LIMELIGHT_SERVO_DIRECTION_SIGN * SensorConfig.LIMELIGHT_SERVO_SPAN_DEG;
+    private boolean lastCamScaleGateFailed = false;
     private boolean llConnected = false;
     private double llFps = ZERO_DOUBLE;
     private double llTempC = ZERO_DOUBLE;
@@ -954,6 +1090,7 @@ public final class CalibrationOpMode extends KodiOpMode {
     private double currentUnwrappedHeadingRad = ZERO_DOUBLE;
     private int prevPoseEncoderX = ZERO_INT;
     private int prevPoseEncoderY = ZERO_INT;
+    private double prevPoseHeadingRad = ZERO_DOUBLE;
     private boolean imuAuditRunning = false;
     private double imuAuditElapsedSec = ZERO_DOUBLE;
     private double imuSampleAccumSec = ZERO_DOUBLE;
@@ -972,6 +1109,46 @@ public final class CalibrationOpMode extends KodiOpMode {
     private int spinBaselineEncoderY = ZERO_INT;
     private double spinBaselineHeadingRad = ZERO_DOUBLE;
     private double lastRecordedSpinHeadingRad = ZERO_DOUBLE;
+    private double stage3YFwdRotMm = SensorConfig.PINPOINT_FORWARD_POD_SIDEWAYS_OFFSET_MM;
+    private double stage3XStrRotMm = SensorConfig.PINPOINT_STRAFE_POD_FORWARD_OFFSET_MM;
+    private boolean imuRockRunning = false;
+    private double spinElapsedSec = ZERO_DOUBLE;
+    private int prevSpinEncoderX = ZERO_INT;
+    private int prevSpinEncoderY = ZERO_INT;
+    private int yawTargetRevolutions = DEFAULT_YAW_REVOLUTIONS;
+    private double yawRunActiveScalar = SensorConfig.PINPOINT_DEFAULT_YAW_SCALAR;
+    private boolean yawScalarRecording = false;
+    private double yawRunElapsedSec = ZERO_DOUBLE;
+    private double yawRunStartHeadingRad = ZERO_DOUBLE;
+    private boolean yawOpticalCcwLatched = false;
+    private boolean yawOpticalCwLatched = false;
+    private boolean yawManualCcwLatched = false;
+    private boolean yawManualCwLatched = false;
+    private int yawManualCcwRevs = ZERO_INT;
+    private double yawManualCcwDeltaThetaRad = ZERO_DOUBLE;
+    private double yawManualCcwDurationSec = ZERO_DOUBLE;
+    private int yawManualCwRevs = ZERO_INT;
+    private double yawManualCwDeltaThetaRad = ZERO_DOUBLE;
+    private double yawManualCwDurationSec = ZERO_DOUBLE;
+    private boolean wallRailStrafeAxis = false;
+    private boolean wallRailRecording = false;
+    private double wallRailRefDistMm =
+            DEFAULT_WALL_RAIL_TILES
+                    * FieldConfig.TILE_INNER_PITCH_METERS
+                    * ChassisConfig.MM_PER_METER;
+    private int wallRunStartEncX = ZERO_INT;
+    private int wallRunStartEncY = ZERO_INT;
+    private double wallRunStartHeadingRad = ZERO_DOUBLE;
+    private double wallRunMaxHeadingExcursionRad = ZERO_DOUBLE;
+    private boolean corFiducialMode = false;
+    private boolean corFiducialRecording = false;
+    private boolean corOdomSeeded = false;
+    private double corTheta0Rad = ZERO_DOUBLE;
+    private double corOdomXmm = ZERO_DOUBLE;
+    private double corOdomYmm = ZERO_DOUBLE;
+    private int corPrevEncX = ZERO_INT;
+    private int corPrevEncY = ZERO_INT;
+    private double corPrevHeadingRad = ZERO_DOUBLE;
 
     private boolean turretLiveAim = false;
     private boolean underHiveCanopy = false;
@@ -993,6 +1170,35 @@ public final class CalibrationOpMode extends KodiOpMode {
     private String pinpointI2cHealth = PP_HEALTH_DEAD_NACK;
     private String colorI2cHealth = COLOR_HEALTH_DEAD_NACK;
     private String lastDumpSummary = STATUS_NA;
+    private double turretAimMarkerDistM = DEFAULT_DESIRED_TAG_DIST_M;
+    private int lastTurretJogApproachSign = ZERO_INT;
+    private double committedTurretPivotXM = TurretConfig.TURRET_PIVOT_OFFSET_X_M;
+    private double committedTurretPivotYM = TurretConfig.TURRET_PIVOT_OFFSET_Y_M;
+    private double committedTurretRadPerPwm =
+            Math.toRadians(TurretConfig.TURRET_SERVO_MAX_DEG / TurretConfig.TURRET_GEAR_RATIO);
+    private double committedTurretBacklashHalfRad = TurretConfig.TURRET_BACKLASH_HALF_RAD;
+    private double committedServoPhaseLagSec = TurretConfig.TURRET_SERVO_PHASE_LAG_SEC;
+    private double committedResidualBacklashRad = TurretConfig.TURRET_BACKLASH_HALF_RAD;
+    private double committedRadialHoodLeadTauSec = ZERO_DOUBLE;
+    private double sotmPendingMissM = ZERO_DOUBLE;
+    private boolean sotmLaunchLatched = false;
+    private boolean lastSotmShotAccepted = false;
+    private double sotmLatchedLateralVyMps = ZERO_DOUBLE;
+    private double sotmLatchedRadialVxMps = ZERO_DOUBLE;
+    private double sotmLatchedOmegaRadPerSec = ZERO_DOUBLE;
+    private double sotmLatchedLosRateRadPerSec = ZERO_DOUBLE;
+    private double sotmLatchedLateralAccelMps2 = ZERO_DOUBLE;
+    private double sotmLatchedAngularAccelRadPerSec2 = ZERO_DOUBLE;
+    private double sotmLatchedTargetDistM = DEFAULT_DESIRED_TAG_DIST_M;
+    private double sotmLatchedTurretAngleRad = ZERO_DOUBLE;
+    private double prevLiveTargetLateralVyMps = ZERO_DOUBLE;
+    private double prevLiveOmegaRadPerSec = ZERO_DOUBLE;
+    private double liveTargetLateralVyMps = ZERO_DOUBLE;
+    private double liveTargetRadialVxMps = ZERO_DOUBLE;
+    private double liveChassisOmegaRadPerSec = ZERO_DOUBLE;
+    private double liveLosRateRadPerSec = ZERO_DOUBLE;
+    private double liveLateralAccelMps2 = ZERO_DOUBLE;
+    private double liveAngularAccelRadPerSec2 = ZERO_DOUBLE;
 
     @Override
     protected void onInit() {
@@ -1021,6 +1227,7 @@ public final class CalibrationOpMode extends KodiOpMode {
                 TurretConfig.AIM_ENTER_TOLERANCE_DEG,
                 TurretConfig.AIM_HOLD_TOLERANCE_DEG);
         sotmSolver.setServoPhaseLagSec(TurretConfig.TURRET_SERVO_PHASE_LAG_SEC);
+        sotmSolver.setBacklashHalfAngleRad(TurretConfig.TURRET_BACKLASH_HALF_RAD);
         sotmSolver.setHeadingAssistGains(
                 TurretConfig.TURRET_ASSIST_KP,
                 TurretConfig.TURRET_MAX_ASSIST_OMEGA_RAD_PER_SEC);
@@ -1119,10 +1326,41 @@ public final class CalibrationOpMode extends KodiOpMode {
         vision.setAllianceFilterEnabled(false);
 
         deadWheelCalibrator.reset();
+        imuYawScalarCalibrator.reset();
+        odometryScaleAndSkewSolver.reset();
+        odometryScaleAndSkewSolver.setNominalTicksPerMm(SensorConfig.PINPOINT_FOUR_BAR_TICKS_PER_MM);
+        driftSpinSolver.resetAll();
+        originReconciliationSolver.reset();
         cameraExtrinsicSolver.reset();
         cameraExtrinsicSolver.setTargetPitchAnglesDeg(
                 snapshot.aprilTagUpPitchDeg,
                 snapshot.pollenDownPitchDeg);
+        arcSolveLeverArm = true;
+        kinematicArcCameraSolver.reset();
+        kinematicArcCameraSolver.configure(
+                KinematicArcCameraSolver.DEFAULT_ANCHOR_PWM,
+                SensorConfig.LIMELIGHT_LEVER_X_M,
+                SensorConfig.LIMELIGHT_LEVER_Z_M,
+                arcSolveLeverArm);
+        committedFloorCamOffsetXM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_FORWARD_OFFSET_M;
+        committedFloorCamHeightM = SensorConfig.LIMELIGHT_FLOOR_CAMERA_HEIGHT_M;
+        committedHingeXM = SensorConfig.LIMELIGHT_HINGE_X_M;
+        committedHingeZM = SensorConfig.LIMELIGHT_HINGE_Z_M;
+        committedLeverXM = SensorConfig.LIMELIGHT_LEVER_X_M;
+        committedLeverZM = SensorConfig.LIMELIGHT_LEVER_Z_M;
+        committedArcAnchorDatumPitchDeg = ZERO_DOUBLE;
+        committedArcPitchSlopeDegPerPwm =
+                SensorConfig.LIMELIGHT_SERVO_DIRECTION_SIGN * SensorConfig.LIMELIGHT_SERVO_SPAN_DEG;
+        lastCamScaleGateFailed = false;
+        turretAimCalibrator.reset();
+        turretAimCalibrator.setNominalHardwareSpecs(
+                TurretConfig.TURRET_SERVO_MAX_DEG,
+                TurretConfig.TURRET_GEAR_RATIO);
+        turretAimCalibrator.setFixedTurretOffsetXMeters(TurretConfig.TURRET_PIVOT_OFFSET_X_M);
+        turretAimCalibrator.setFixedTurretOffsetYMeters(TurretConfig.TURRET_PIVOT_OFFSET_Y_M);
+        turretAimCalibrator.setSolvePivotOffsetX(true);
+        turretAimCalibrator.setSolvePivotOffsetY(true);
+        dynamicSotmCalibrator.reset();
 
         liveTurretPwm = TurretConfig.TURRET_CENTER_PWM;
         liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[ZERO_INT]);
@@ -1146,6 +1384,7 @@ public final class CalibrationOpMode extends KodiOpMode {
         selectedServo = ServoTarget.NONE;
         selectedMotor = MotorTarget.ALL_STOP;
         pinpointStep = PinpointStep.IMU_10S_AUDIT;
+        page4Mode = Page4Mode.LUT_TUNING;
         lutKnotIndex = ZERO_INT;
         lutField = LutField.HOOD_PITCH;
         lastSaveSucceeded = false;
@@ -1169,9 +1408,49 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         imuAuditRunning = false;
         imuAuditPassed = false;
+        imuRockRunning = false;
         spinRecording = false;
+        spinElapsedSec = ZERO_DOUBLE;
+        prevSpinEncoderX = ZERO_INT;
+        prevSpinEncoderY = ZERO_INT;
         forwardPushLatched = false;
         strafePushLatched = false;
+        stage3YFwdRotMm = snapshot.pinpointForwardOffsetMm;
+        stage3XStrRotMm = snapshot.pinpointStrafeOffsetMm;
+        yawTargetRevolutions = DEFAULT_YAW_REVOLUTIONS;
+        yawRunActiveScalar = snapshot.pinpointYawScalar;
+        yawScalarRecording = false;
+        yawRunElapsedSec = ZERO_DOUBLE;
+        yawRunStartHeadingRad = ZERO_DOUBLE;
+        yawOpticalCcwLatched = false;
+        yawOpticalCwLatched = false;
+        yawManualCcwLatched = false;
+        yawManualCwLatched = false;
+        yawManualCcwRevs = ZERO_INT;
+        yawManualCcwDeltaThetaRad = ZERO_DOUBLE;
+        yawManualCcwDurationSec = ZERO_DOUBLE;
+        yawManualCwRevs = ZERO_INT;
+        yawManualCwDeltaThetaRad = ZERO_DOUBLE;
+        yawManualCwDurationSec = ZERO_DOUBLE;
+        wallRailStrafeAxis = false;
+        wallRailRecording = false;
+        wallRailRefDistMm =
+                DEFAULT_WALL_RAIL_TILES
+                        * FieldConfig.TILE_INNER_PITCH_METERS
+                        * ChassisConfig.MM_PER_METER;
+        wallRunStartEncX = ZERO_INT;
+        wallRunStartEncY = ZERO_INT;
+        wallRunStartHeadingRad = ZERO_DOUBLE;
+        wallRunMaxHeadingExcursionRad = ZERO_DOUBLE;
+        corFiducialMode = false;
+        corFiducialRecording = false;
+        corOdomSeeded = false;
+        corTheta0Rad = ZERO_DOUBLE;
+        corOdomXmm = ZERO_DOUBLE;
+        corOdomYmm = ZERO_DOUBLE;
+        corPrevEncX = ZERO_INT;
+        corPrevEncY = ZERO_INT;
+        corPrevHeadingRad = ZERO_DOUBLE;
         page4SpinElapsedSec = ZERO_DOUBLE;
         page4SpeedLatched = false;
         page4NominalRpmAchieved = false;
@@ -1181,6 +1460,36 @@ public final class CalibrationOpMode extends KodiOpMode {
         page2FeedSpinElapsedSec = ZERO_DOUBLE;
         page2SpeedLatched = false;
         page2NominalRpmAchieved = false;
+        turretAimMarkerDistM = DEFAULT_DESIRED_TAG_DIST_M;
+        lastTurretJogApproachSign = ZERO_INT;
+        committedTurretPivotXM = TurretConfig.TURRET_PIVOT_OFFSET_X_M;
+        committedTurretPivotYM = TurretConfig.TURRET_PIVOT_OFFSET_Y_M;
+        committedTurretRadPerPwm =
+                Math.toRadians(TurretConfig.TURRET_SERVO_MAX_DEG / TurretConfig.TURRET_GEAR_RATIO);
+        committedTurretBacklashHalfRad = TurretConfig.TURRET_BACKLASH_HALF_RAD;
+        committedServoPhaseLagSec = TurretConfig.TURRET_SERVO_PHASE_LAG_SEC;
+        committedResidualBacklashRad = TurretConfig.TURRET_BACKLASH_HALF_RAD;
+        committedRadialHoodLeadTauSec = ZERO_DOUBLE;
+        sotmPendingMissM = ZERO_DOUBLE;
+        sotmLaunchLatched = false;
+        lastSotmShotAccepted = false;
+        sotmLatchedLateralVyMps = ZERO_DOUBLE;
+        sotmLatchedRadialVxMps = ZERO_DOUBLE;
+        sotmLatchedOmegaRadPerSec = ZERO_DOUBLE;
+        sotmLatchedLosRateRadPerSec = ZERO_DOUBLE;
+        sotmLatchedLateralAccelMps2 = ZERO_DOUBLE;
+        sotmLatchedAngularAccelRadPerSec2 = ZERO_DOUBLE;
+        sotmLatchedTargetDistM = DEFAULT_DESIRED_TAG_DIST_M;
+        sotmLatchedTurretAngleRad = ZERO_DOUBLE;
+        prevPoseHeadingRad = ZERO_DOUBLE;
+        prevLiveTargetLateralVyMps = ZERO_DOUBLE;
+        prevLiveOmegaRadPerSec = ZERO_DOUBLE;
+        liveTargetLateralVyMps = ZERO_DOUBLE;
+        liveTargetRadialVxMps = ZERO_DOUBLE;
+        liveChassisOmegaRadPerSec = ZERO_DOUBLE;
+        liveLosRateRadPerSec = ZERO_DOUBLE;
+        liveLateralAccelMps2 = ZERO_DOUBLE;
+        liveAngularAccelRadPerSec2 = ZERO_DOUBLE;
 
         resetButtonEdgeMemory();
         capturePinpointBaseline();
@@ -1300,12 +1609,19 @@ public final class CalibrationOpMode extends KodiOpMode {
                     crossRising,
                     circleRising,
                     squareRising,
-                    triangleRising);
+                    triangleRising,
+                    shareRising,
+                    dpadUpRising,
+                    dpadDownRising,
+                    dpadLeftRising,
+                    dpadRightRising);
         } else {
             stepPage4DistanceShotLutTuner(
                     safeDt,
                     crossNow,
                     circleNow,
+                    crossRising,
+                    circleRising,
                     squareRising,
                     triangleRising,
                     shareRising,
@@ -1314,7 +1630,9 @@ public final class CalibrationOpMode extends KodiOpMode {
                     dpadLeftRising,
                     dpadRightRising,
                     l2Pressed,
-                    r2Pressed);
+                    r2Pressed,
+                    l2Rising,
+                    r2Rising);
         }
 
         prevL1 = l1Now;
@@ -1361,7 +1679,11 @@ public final class CalibrationOpMode extends KodiOpMode {
         }
         stopAllMotors(dtSeconds);
         imuAuditRunning = false;
+        imuRockRunning = false;
         spinRecording = false;
+        yawScalarRecording = false;
+        wallRailRecording = false;
+        corFiducialRecording = false;
         page2FeedSpinElapsedSec = ZERO_DOUBLE;
         page2SpeedLatched = false;
         page2NominalRpmAchieved = false;
@@ -1371,6 +1693,7 @@ public final class CalibrationOpMode extends KodiOpMode {
         page4FeedGateStatus = FEED_GATE_IDLE;
         flywheelReady = false;
         flywheelPolarityWarn = false;
+        sotmLaunchLatched = false;
         if (newPage != InspectorPage.SERVOS_AND_MOTORS_POWER_INSPECTOR) {
             selectedServo = ServoTarget.NONE;
             if (newPage != InspectorPage.VISION_AND_COLOR_INSPECTOR) {
@@ -1404,6 +1727,9 @@ public final class CalibrationOpMode extends KodiOpMode {
             flushAllFourServos();
         } else if (newPage == InspectorPage.PINPOINT_SPIN_OFFSET_SOLVER) {
             capturePinpointBaseline();
+            if (pinpointStep == PinpointStep.CORNER_4_HEADING_COR) {
+                corOdomSeeded = false;
+            }
         } else if (newPage == InspectorPage.DISTANCE_SHOT_HOOD_AND_LUT_TUNER) {
             livePlowPwm = IntakeConfig.PLOW_LIFTED_POSITION;
             liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
@@ -1416,6 +1742,8 @@ public final class CalibrationOpMode extends KodiOpMode {
             plowServo.flush();
             hoodServo.flush();
             turretServo.flush();
+            prevLiveTargetLateralVyMps = ZERO_DOUBLE;
+            prevLiveOmegaRadPerSec = ZERO_DOUBLE;
             capturePinpointPoseAnchor();
         }
     }
@@ -1646,7 +1974,12 @@ public final class CalibrationOpMode extends KodiOpMode {
             boolean crossRising,
             boolean circleRising,
             boolean squareRising,
-            boolean triangleRising) {
+            boolean triangleRising,
+            boolean shareRising,
+            boolean dpadUpRising,
+            boolean dpadDownRising,
+            boolean dpadLeftRising,
+            boolean dpadRightRising) {
         stopShooterAndOuttake(dtSeconds);
         pollPinpoint();
         stepColorSensorAlways40Hz(dtSeconds);
@@ -1658,18 +1991,38 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         if (triangleRising) {
             imuAuditRunning = false;
+            imuRockRunning = false;
             spinRecording = false;
+            yawScalarRecording = false;
+            wallRailRecording = false;
+            corFiducialRecording = false;
             if (pinpointStep == PinpointStep.IMU_10S_AUDIT) {
                 deadWheelCalibrator.resetImuSamplesOnly();
+                imuYawScalarCalibrator.resetStaticAudit();
+                imuYawScalarCalibrator.resetRockTest();
                 imuAuditElapsedSec = ZERO_DOUBLE;
                 imuSampleAccumSec = ZERO_DOUBLE;
                 imuAuditPassed = false;
             } else if (pinpointStep == PinpointStep.PUSH_FORWARD_POLARITY) {
                 forwardPushLatched = false;
+                odometryScaleAndSkewSolver.resetPolarityOnly();
             } else if (pinpointStep == PinpointStep.PUSH_LEFT_POLARITY) {
                 strafePushLatched = false;
+                odometryScaleAndSkewSolver.resetPolarityOnly();
             } else if (pinpointStep == PinpointStep.SPIN_TO_SOLVE_OFFSETS) {
                 deadWheelCalibrator.resetSpinSamplesOnly();
+                driftSpinSolver.resetAll();
+            } else if (pinpointStep == PinpointStep.YAW_SCALAR_MULTI_TURN) {
+                imuYawScalarCalibrator.resetOpticalCrossings();
+                yawOpticalCcwLatched = false;
+                yawOpticalCwLatched = false;
+                yawManualCcwLatched = false;
+                yawManualCwLatched = false;
+            } else if (pinpointStep == PinpointStep.WALL_RAIL_SCALE_AND_SKEW) {
+                odometryScaleAndSkewSolver.resetWallRunsOnly();
+            } else if (pinpointStep == PinpointStep.CORNER_4_HEADING_COR) {
+                originReconciliationSolver.reset();
+                corOdomSeeded = false;
             }
             if (pinpointProbe != null) {
                 pinpointProbe.reset();
@@ -1680,6 +2033,13 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         double omegaCmd = ZERO_DOUBLE;
         if (pinpointStep == PinpointStep.IMU_10S_AUDIT) {
+            if (shareRising) {
+                if (imuRockRunning) {
+                    finishImuRockTest();
+                } else {
+                    startImuRockTest();
+                }
+            }
             if (crossRising) {
                 if (imuAuditRunning) {
                     imuAuditRunning = false;
@@ -1702,14 +2062,24 @@ public final class CalibrationOpMode extends KodiOpMode {
                     deadWheelCalibrator.recordStaticImuSample(
                             imuAuditElapsedSec,
                             currentUnwrappedHeadingRad);
+                    imuYawScalarCalibrator.recordStaticSample(
+                            imuAuditElapsedSec,
+                            currentUnwrappedHeadingRad);
                     imuSampleAccumSec = ZERO_DOUBLE;
                 }
                 if (reachedDuration) {
                     finishImuDriftAudit();
                 }
             }
+            if (imuRockRunning) {
+                imuYawScalarCalibrator.recordRockSample(currentUnwrappedHeadingRad);
+            }
             if (circleRising) {
-                finishImuDriftAudit();
+                if (imuRockRunning) {
+                    finishImuRockTest();
+                } else {
+                    finishImuDriftAudit();
+                }
             }
         } else if (pinpointStep == PinpointStep.PUSH_FORWARD_POLARITY) {
             if (crossRising) {
@@ -1731,10 +2101,157 @@ public final class CalibrationOpMode extends KodiOpMode {
                 }
             }
             if (spinRecording) {
+                spinElapsedSec += dtSeconds;
+                int dxTicks = currentEncoderX - prevSpinEncoderX;
+                int dyTicks = currentEncoderY - prevSpinEncoderY;
+                prevSpinEncoderX = currentEncoderX;
+                prevSpinEncoderY = currentEncoderY;
+                double fwdSign = snapshot.pinpointForwardReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+                double strSign = snapshot.pinpointStrafeReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+                double dsxMm = fwdSign * (dxTicks / getActiveTicksPerMmX());
+                double dsyMm = strSign * (dyTicks / getActiveTicksPerMmY());
+                OdometryScaleAndSkewSolver.ScaleAndSkewResult scaleRes =
+                        odometryScaleAndSkewSolver.getResult();
+                if (scaleRes.passed && scaleRes.requiresSoftwareDeskew) {
+                    scaleRes.deskewInto(dsxMm, dsyMm, scratchDeskew2);
+                    dsxMm = scratchDeskew2[ZERO_INT];
+                    dsyMm = scratchDeskew2[ONE_INT];
+                }
+                driftSpinSolver.recordTick(
+                        spinElapsedSec,
+                        currentUnwrappedHeadingRad,
+                        dsxMm,
+                        dsyMm);
                 recordCurrentSpinSampleIfMoved();
             }
             if (circleRising) {
                 solveAndCommitSpinRegression();
+            }
+        } else if (pinpointStep == PinpointStep.YAW_SCALAR_MULTI_TURN) {
+            double rawStickX = readSpinStickX();
+            double deadbanded = MathUtil.deadband(-rawStickX, ChassisConfig.JOYSTICK_DEADBAND);
+            omegaCmd = deadbanded * SPIN_CALIBRATION_MAX_POWER;
+            if (dpadUpRising) {
+                setYawTargetRevolutions(yawTargetRevolutions + ONE_INT);
+            }
+            if (dpadDownRising) {
+                setYawTargetRevolutions(yawTargetRevolutions - ONE_INT);
+            }
+            if (crossRising) {
+                if (yawScalarRecording) {
+                    stopAndLatchYawScalarRun();
+                } else {
+                    startYawScalarRun();
+                }
+            }
+            if (yawScalarRecording) {
+                yawRunElapsedSec += dtSeconds;
+                imuYawScalarCalibrator.recordHeadingSample(
+                        yawRunElapsedSec,
+                        currentUnwrappedHeadingRad);
+                if (vision != null) {
+                    vision.readSensors(dtSeconds);
+                }
+                if (aprilTagProbe != null) {
+                    aprilTagProbe.readCameraSpaceObservation(scratchExtrinsicBuf);
+                    clearBuffer(scratchLiveTagMetrics, LIVE_TAG_METRICS_LEN);
+                    if (aprilTagProbe.readLiveTagMetrics(scratchLiveTagMetrics)
+                            && scratchLiveTagMetrics[LIVE_TAG_IDX_SEEN] > VALID_FLAG_THRESHOLD) {
+                        double latencySec = robotState.visionMeasurement.valid
+                                ? robotState.visionMeasurement.latencySeconds
+                                : ZERO_DOUBLE;
+                        imuYawScalarCalibrator.recordOpticalTxSample(
+                                yawRunElapsedSec,
+                                scratchLiveTagMetrics[LIVE_TAG_IDX_TX_DEG],
+                                latencySec,
+                                currentUnwrappedHeadingRad);
+                    }
+                }
+            }
+            if (circleRising) {
+                solveAndCommitYawScalar();
+            }
+        } else if (pinpointStep == PinpointStep.WALL_RAIL_SCALE_AND_SKEW) {
+            if (shareRising && !wallRailRecording) {
+                wallRailStrafeAxis = !wallRailStrafeAxis;
+            }
+            if (dpadUpRising) {
+                setWallRailRefDistMm(wallRailRefDistMm + WALL_RAIL_TILE_STEP_MM);
+            }
+            if (dpadDownRising) {
+                setWallRailRefDistMm(wallRailRefDistMm - WALL_RAIL_TILE_STEP_MM);
+            }
+            if (dpadRightRising) {
+                setWallRailRefDistMm(wallRailRefDistMm + WALL_RAIL_FINE_STEP_MM);
+            }
+            if (dpadLeftRising) {
+                setWallRailRefDistMm(wallRailRefDistMm - WALL_RAIL_FINE_STEP_MM);
+            }
+            if (crossRising) {
+                if (wallRailRecording) {
+                    finishWallRailRun();
+                } else {
+                    startWallRailRun();
+                }
+            }
+            if (wallRailRecording) {
+                wallRunMaxHeadingExcursionRad = Math.max(
+                        wallRunMaxHeadingExcursionRad,
+                        Math.abs(currentUnwrappedHeadingRad - wallRunStartHeadingRad));
+            }
+            if (circleRising) {
+                solveWallRailScaleAndSkew();
+            }
+        } else if (pinpointStep == PinpointStep.CORNER_4_HEADING_COR) {
+            if (shareRising) {
+                corFiducialMode = !corFiducialMode;
+                corFiducialRecording = false;
+                corOdomSeeded = false;
+            }
+            if (corOdomSeeded) {
+                integrateCorOdometryTick();
+            }
+            if (!corFiducialMode) {
+                if (crossRising) {
+                    recordCornerDatumStop();
+                }
+            } else {
+                double rawStickX = readSpinStickX();
+                double deadbanded = MathUtil.deadband(-rawStickX, ChassisConfig.JOYSTICK_DEADBAND);
+                omegaCmd = deadbanded * SPIN_CALIBRATION_MAX_POWER;
+                if (crossRising) {
+                    if (corFiducialRecording) {
+                        corFiducialRecording = false;
+                    } else {
+                        originReconciliationSolver.resetFiducialCircleFit();
+                        corOdomXmm = ZERO_DOUBLE;
+                        corOdomYmm = ZERO_DOUBLE;
+                        corPrevEncX = currentEncoderX;
+                        corPrevEncY = currentEncoderY;
+                        corPrevHeadingRad = currentUnwrappedHeadingRad;
+                        corOdomSeeded = true;
+                        corFiducialRecording = true;
+                    }
+                }
+                if (corFiducialRecording) {
+                    if (vision != null) {
+                        vision.readSensors(dtSeconds);
+                        vision.compute(dtSeconds);
+                    }
+                    if (robotState.visionMeasurement.valid) {
+                        originReconciliationSolver.recordFiducialSpinSample(
+                                currentUnwrappedHeadingRad,
+                                corOdomXmm,
+                                corOdomYmm,
+                                robotState.visionMeasurement.measuredFieldPose.x
+                                        * ChassisConfig.MM_PER_METER,
+                                robotState.visionMeasurement.measuredFieldPose.y
+                                        * ChassisConfig.MM_PER_METER);
+                    }
+                }
+            }
+            if (circleRising) {
+                solveAndCommitOriginReconciliation();
             }
         }
 
@@ -1745,6 +2262,8 @@ public final class CalibrationOpMode extends KodiOpMode {
             double dtSeconds,
             boolean crossHeld,
             boolean circleHeld,
+            boolean crossRising,
+            boolean circleRising,
             boolean squareRising,
             boolean triangleRising,
             boolean shareRising,
@@ -1753,60 +2272,312 @@ public final class CalibrationOpMode extends KodiOpMode {
             boolean dpadLeftRising,
             boolean dpadRightRising,
             boolean l2Pressed,
-            boolean r2Pressed) {
-        stopDrivetrain(dtSeconds);
-        updateLivePoseFromPinpointDelta();
-
-        if (squareRising) {
-            lutKnotIndex = (lutKnotIndex + ONE_INT) % TurretConfig.LUT_KNOT_COUNT;
-        }
-        if (triangleRising) {
-            int nextField = (lutField.ordinal() + ONE_INT) % LUT_FIELDS.length;
-            lutField = LUT_FIELDS[nextField];
-        }
-        if (shareRising) {
-            turretLiveAim = !turretLiveAim;
+            boolean r2Pressed,
+            boolean l2Rising,
+            boolean r2Rising) {
+        if (l2Pressed && shareRising) {
+            int nextMode = (page4Mode.ordinal() + ONE_INT) % PAGE4_MODES.length;
+            page4Mode = PAGE4_MODES[nextMode];
+            stopAllMotors(dtSeconds);
+            sotmLaunchLatched = false;
         }
 
-        int coarseDir = (dpadUpRising ? ONE_INT : ZERO_INT) - (dpadDownRising ? ONE_INT : ZERO_INT);
-        int fineDir = (dpadRightRising ? ONE_INT : ZERO_INT) - (dpadLeftRising ? ONE_INT : ZERO_INT);
-        if (coarseDir != ZERO_INT || fineDir != ZERO_INT) {
-            adjustActiveLutField(coarseDir, fineDir);
-        }
-
-        liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
-        livePlowPwm = IntakeConfig.PLOW_LIFTED_POSITION;
+        updateLivePoseFromPinpointDelta(dtSeconds);
 
         double cosH = Math.cos(robotState.pose.heading);
         double sinH = Math.sin(robotState.pose.heading);
-        double launchX = robotState.pose.x
-                + TurretConfig.TURRET_PIVOT_OFFSET_X_M * cosH
-                - TurretConfig.TURRET_PIVOT_OFFSET_Y_M * sinH;
-        double launchY = robotState.pose.y
-                + TurretConfig.TURRET_PIVOT_OFFSET_X_M * sinH
-                + TurretConfig.TURRET_PIVOT_OFFSET_Y_M * cosH;
-        liveDistToHiveM = Math.hypot(
-                robotState.activeHiveTarget.x - launchX,
-                robotState.activeHiveTarget.y - launchY);
+        double leverWorldX = committedTurretPivotXM * cosH - committedTurretPivotYM * sinH;
+        double leverWorldY = committedTurretPivotXM * sinH + committedTurretPivotYM * cosH;
+        double launchX = robotState.pose.x + leverWorldX;
+        double launchY = robotState.pose.y + leverWorldY;
+        double relX = robotState.activeHiveTarget.x - launchX;
+        double relY = robotState.activeHiveTarget.y - launchY;
+        liveDistToHiveM = Math.hypot(relX, relY);
 
         underHiveCanopy = FieldConfig.isUnderHiveCanopy(robotState.pose.x, robotState.pose.y)
                 || FieldConfig.isUnderHiveCanopy(launchX, launchY);
 
-        if (turretLiveAim && !underHiveCanopy) {
-            sotmSolver.solve(
-                    robotState.pose,
-                    robotState.fieldVelocity,
-                    robotState.activeHiveTarget,
-                    ONE_INT,
-                    false,
-                    false,
-                    true,
-                    robotState.shotSolution);
-            liveTurretPwm = robotState.shotSolution.turretServoNormalized;
+        double safeDist = Math.max(MIN_RADIAL_DIST_EPS_M, liveDistToHiveM);
+        double ux = relX / safeDist;
+        double uy = relY / safeDist;
+        double omega = robotState.fieldVelocity.omega;
+        double vLaunchX = robotState.fieldVelocity.vx - omega * leverWorldY;
+        double vLaunchY = robotState.fieldVelocity.vy + omega * leverWorldX;
+        liveTargetRadialVxMps = vLaunchX * ux + vLaunchY * uy;
+        liveTargetLateralVyMps = -vLaunchX * uy + vLaunchY * ux;
+        liveChassisOmegaRadPerSec = omega;
+        liveLosRateRadPerSec = -liveTargetLateralVyMps / safeDist;
+        if (dtSeconds > TIME_EPSILON_SEC) {
+            liveLateralAccelMps2 =
+                    (liveTargetLateralVyMps - prevLiveTargetLateralVyMps) / dtSeconds;
+            liveAngularAccelRadPerSec2 =
+                    (liveChassisOmegaRadPerSec - prevLiveOmegaRadPerSec) / dtSeconds;
         } else {
-            liveTurretPwm = snapshot.turretCenterPwm;
+            liveLateralAccelMps2 = ZERO_DOUBLE;
+            liveAngularAccelRadPerSec2 = ZERO_DOUBLE;
         }
+        prevLiveTargetLateralVyMps = liveTargetLateralVyMps;
+        prevLiveOmegaRadPerSec = liveChassisOmegaRadPerSec;
 
+        if (page4Mode == Page4Mode.LUT_TUNING) {
+            stopDrivetrain(dtSeconds);
+
+            if (squareRising) {
+                lutKnotIndex = (lutKnotIndex + ONE_INT) % TurretConfig.LUT_KNOT_COUNT;
+            }
+            if (triangleRising) {
+                int nextField = (lutField.ordinal() + ONE_INT) % LUT_FIELDS.length;
+                lutField = LUT_FIELDS[nextField];
+            }
+            if (shareRising && !l2Pressed) {
+                turretLiveAim = !turretLiveAim;
+            }
+
+            int coarseDir = (dpadUpRising ? ONE_INT : ZERO_INT)
+                    - (dpadDownRising ? ONE_INT : ZERO_INT);
+            int fineDir = (dpadRightRising ? ONE_INT : ZERO_INT)
+                    - (dpadLeftRising ? ONE_INT : ZERO_INT);
+            if (coarseDir != ZERO_INT || fineDir != ZERO_INT) {
+                adjustActiveLutField(coarseDir, fineDir);
+            }
+
+            liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
+            livePlowPwm = IntakeConfig.PLOW_LIFTED_POSITION;
+
+            if (turretLiveAim && !underHiveCanopy) {
+                sotmSolver.solve(
+                        robotState.pose,
+                        robotState.fieldVelocity,
+                        robotState.activeHiveTarget,
+                        ONE_INT,
+                        false,
+                        false,
+                        true,
+                        robotState.shotSolution);
+                liveTurretPwm = robotState.shotSolution.turretServoNormalized;
+            } else {
+                liveTurretPwm = snapshot.turretCenterPwm;
+            }
+
+            flushPage4Servos();
+
+            boolean canopyInhibitFlywheel = turretLiveAim && underHiveCanopy;
+            boolean spinRequested = r2Pressed && !canopyInhibitFlywheel;
+            stepPage4FlywheelAndFeed(
+                    dtSeconds,
+                    spinRequested,
+                    crossHeld,
+                    circleHeld,
+                    l2Pressed);
+        } else if (page4Mode == Page4Mode.TURRET_AIM_CAL) {
+            stopShooterAndOuttake(dtSeconds);
+            flywheelReady = false;
+            page4SpeedLatched = false;
+            page4NominalRpmAchieved = false;
+            page4SpinElapsedSec = ZERO_DOUBLE;
+            flywheelPolarityWarn = false;
+            page4FeedGateStatus = FEED_GATE_IDLE;
+            lastLeftFlyRawPower = ZERO_DOUBLE;
+            lastLeftFlyBudgetPower = ZERO_DOUBLE;
+
+            double spinStick = readSpinStickX();
+            if (Math.abs(spinStick) > ChassisConfig.JOYSTICK_DEADBAND) {
+                driveInPlaceRotation(-spinStick * SPIN_CALIBRATION_MAX_POWER, dtSeconds);
+            } else {
+                stopDrivetrain(dtSeconds);
+            }
+
+            double prevPwm = liveTurretPwm;
+            double jogDelta = computeServoStepDelta(
+                    dpadUpRising,
+                    dpadDownRising,
+                    dpadLeftRising,
+                    dpadRightRising);
+            if (jogDelta != ZERO_DOUBLE) {
+                double newPwm = MathUtil.clamp(
+                        prevPwm + jogDelta,
+                        TurretConfig.TURRET_SERVO_MIN_PWM,
+                        TurretConfig.TURRET_SERVO_MAX_PWM);
+                if (newPwm != prevPwm) {
+                    double dYaw = sotmSolver.servoNormalizedToYawRad(newPwm)
+                            - sotmSolver.servoNormalizedToYawRad(prevPwm);
+                    if (dYaw > ZERO_DOUBLE) {
+                        lastTurretJogApproachSign = ONE_INT;
+                    } else if (dYaw < ZERO_DOUBLE) {
+                        lastTurretJogApproachSign = NEG_ONE_INT;
+                    }
+                    liveTurretPwm = newPwm;
+                }
+            }
+
+            if (!shareRising) {
+                int distDir = (r2Rising ? ONE_INT : ZERO_INT) - (l2Rising ? ONE_INT : ZERO_INT);
+                if (distDir != ZERO_INT) {
+                    turretAimMarkerDistM = MathUtil.clamp(
+                            turretAimMarkerDistM + distDir * REF_TAG_DISTANCE_STEP_M,
+                            MIN_TAG_DIST_M,
+                            MAX_LUT_DISTANCE_M);
+                }
+            }
+
+            if (squareRising) {
+                boolean next = !(turretAimCalibrator.isSolvePivotOffsetX()
+                        && turretAimCalibrator.isSolvePivotOffsetY());
+                turretAimCalibrator.setSolvePivotOffsetX(next);
+                turretAimCalibrator.setSolvePivotOffsetY(next);
+            }
+            if (triangleRising) {
+                turretAimCalibrator.reset();
+                lastTurretJogApproachSign = ZERO_INT;
+            }
+            if (crossRising) {
+                recordTurretAimObservation(
+                        currentUnwrappedHeadingRad,
+                        liveTurretPwm,
+                        turretAimMarkerDistM,
+                        lastTurretJogApproachSign);
+            }
+            if (circleRising) {
+                solveAndCommitTurretAim();
+            }
+
+            liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
+            livePlowPwm = IntakeConfig.PLOW_LIFTED_POSITION;
+            flushPage4Servos();
+        } else {
+            if (page4Mode == Page4Mode.SOTM_SPIN_LATENCY) {
+                double turnCmd = readSotmSpinCommand();
+                if (Math.abs(turnCmd) > ChassisConfig.JOYSTICK_DEADBAND) {
+                    driveInPlaceRotation(turnCmd * SPIN_CALIBRATION_MAX_POWER, dtSeconds);
+                } else {
+                    stopDrivetrain(dtSeconds);
+                }
+            } else {
+                driveSotmCalMecanum(dtSeconds);
+            }
+
+            int coarseDir = (dpadUpRising ? ONE_INT : ZERO_INT)
+                    - (dpadDownRising ? ONE_INT : ZERO_INT);
+            int fineDir = (dpadRightRising ? ONE_INT : ZERO_INT)
+                    - (dpadLeftRising ? ONE_INT : ZERO_INT);
+            if (coarseDir != ZERO_INT || fineDir != ZERO_INT) {
+                double missDelta =
+                        coarseDir * SOTM_MISS_COARSE_STEP_M + fineDir * SOTM_MISS_FINE_STEP_M;
+                sotmPendingMissM = MathUtil.clamp(
+                        sotmPendingMissM + missDelta,
+                        -SOTM_MISS_MAX_ABS_M,
+                        SOTM_MISS_MAX_ABS_M);
+            }
+
+            if (squareRising) {
+                lutKnotIndex = (lutKnotIndex + ONE_INT) % TurretConfig.LUT_KNOT_COUNT;
+            }
+            if (triangleRising) {
+                if (page4Mode == Page4Mode.SOTM_STRAFE_TEFF) {
+                    dynamicSotmCalibrator.resetStrafe();
+                } else if (page4Mode == Page4Mode.SOTM_RADIAL_DIAG) {
+                    dynamicSotmCalibrator.resetRadial();
+                } else if (page4Mode == Page4Mode.SOTM_SPIN_LATENCY) {
+                    dynamicSotmCalibrator.resetSpin();
+                }
+                sotmPendingMissM = ZERO_DOUBLE;
+                sotmLaunchLatched = false;
+                lastSotmShotAccepted = false;
+            }
+
+            liveHoodPwm = clampHoodSafe(snapshot.lutHoodPitches[lutKnotIndex]);
+            livePlowPwm = IntakeConfig.PLOW_LIFTED_POSITION;
+            if (!underHiveCanopy) {
+                sotmSolver.solve(
+                        robotState.pose,
+                        robotState.fieldVelocity,
+                        robotState.activeHiveTarget,
+                        dtSeconds,
+                        ONE_INT,
+                        false,
+                        false,
+                        true,
+                        robotState.shotSolution);
+                liveTurretPwm = robotState.shotSolution.turretServoNormalized;
+            } else {
+                liveTurretPwm = snapshot.turretCenterPwm;
+            }
+            flushPage4Servos();
+
+            boolean spinRequested = r2Pressed && !underHiveCanopy;
+            double transferTarget = stepPage4FlywheelAndFeed(
+                    dtSeconds,
+                    spinRequested,
+                    crossHeld,
+                    circleHeld && r2Pressed,
+                    l2Pressed);
+
+            if (transferTarget > ZERO_DOUBLE) {
+                sotmLatchedLateralVyMps = liveTargetLateralVyMps;
+                sotmLatchedRadialVxMps = liveTargetRadialVxMps;
+                sotmLatchedOmegaRadPerSec = liveChassisOmegaRadPerSec;
+                sotmLatchedLosRateRadPerSec = liveLosRateRadPerSec;
+                sotmLatchedLateralAccelMps2 = liveLateralAccelMps2;
+                sotmLatchedAngularAccelRadPerSec2 = liveAngularAccelRadPerSec2;
+                sotmLatchedTargetDistM = liveDistToHiveM;
+                sotmLatchedTurretAngleRad = sotmSolver.servoNormalizedToYawRad(liveTurretPwm);
+                sotmLaunchLatched = true;
+            }
+
+            if (!r2Pressed && crossRising) {
+                double useVy = sotmLaunchLatched
+                        ? sotmLatchedLateralVyMps
+                        : liveTargetLateralVyMps;
+                double useVx = sotmLaunchLatched
+                        ? sotmLatchedRadialVxMps
+                        : liveTargetRadialVxMps;
+                double useOmega = sotmLaunchLatched
+                        ? sotmLatchedOmegaRadPerSec
+                        : liveChassisOmegaRadPerSec;
+                double useLosRate = sotmLaunchLatched
+                        ? sotmLatchedLosRateRadPerSec
+                        : liveLosRateRadPerSec;
+                double useLatAccel = sotmLaunchLatched
+                        ? sotmLatchedLateralAccelMps2
+                        : liveLateralAccelMps2;
+                double useAngAccel = sotmLaunchLatched
+                        ? sotmLatchedAngularAccelRadPerSec2
+                        : liveAngularAccelRadPerSec2;
+                double useDist = sotmLaunchLatched
+                        ? sotmLatchedTargetDistM
+                        : liveDistToHiveM;
+                double useTurretAngle = sotmLaunchLatched
+                        ? sotmLatchedTurretAngleRad
+                        : sotmSolver.servoNormalizedToYawRad(liveTurretPwm);
+                if (page4Mode == Page4Mode.SOTM_STRAFE_TEFF) {
+                    recordSotmStrafeShot(useVy, useOmega, useLatAccel, sotmPendingMissM);
+                } else if (page4Mode == Page4Mode.SOTM_RADIAL_DIAG) {
+                    recordSotmRadialShot(useVx, sotmPendingMissM);
+                } else if (page4Mode == Page4Mode.SOTM_SPIN_LATENCY) {
+                    recordSotmSpinShot(
+                            useOmega,
+                            useLosRate,
+                            useDist,
+                            useTurretAngle,
+                            useAngAccel,
+                            sotmPendingMissM);
+                }
+                sotmLaunchLatched = false;
+            }
+
+            if (!r2Pressed && circleRising) {
+                if (page4Mode == Page4Mode.SOTM_STRAFE_TEFF) {
+                    solveAndCommitSotmStrafeTeff();
+                } else if (page4Mode == Page4Mode.SOTM_RADIAL_DIAG) {
+                    solveSotmRadialDiagnostic();
+                } else if (page4Mode == Page4Mode.SOTM_SPIN_LATENCY) {
+                    solveAndCommitSotmSpinLatency();
+                }
+            }
+        }
+    }
+
+    private void flushPage4Servos() {
         turretServo.setTargetPosition(liveTurretPwm);
         hoodServo.setTargetPosition(liveHoodPwm);
         plowServo.setTargetPosition(livePlowPwm);
@@ -1817,9 +2588,14 @@ public final class CalibrationOpMode extends KodiOpMode {
         snapshot.liveTurretPwm = liveTurretPwm;
         snapshot.liveHoodPwm = liveHoodPwm;
         snapshot.livePlowPwm = livePlowPwm;
+    }
 
-        boolean canopyInhibitFlywheel = turretLiveAim && underHiveCanopy;
-        boolean spinRequested = r2Pressed && !canopyInhibitFlywheel;
+    private double stepPage4FlywheelAndFeed(
+            double dtSeconds,
+            boolean spinRequested,
+            boolean crossHeld,
+            boolean reverseRequested,
+            boolean l2Pressed) {
         if (spinRequested && hubManager != null) {
             hubManager.markExpansionReadNeeded();
         }
@@ -1884,8 +2660,8 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         double transferTarget = ZERO_DOUBLE;
         double outtakeTarget = ZERO_DOUBLE;
-        boolean manualForceFeed = spinRequested && l2Pressed && crossHeld && !circleHeld;
-        if (circleHeld) {
+        boolean manualForceFeed = spinRequested && l2Pressed && crossHeld && !reverseRequested;
+        if (reverseRequested) {
             transferTarget = -IntakeConfig.TRANSFER_REVERSE_POWER;
             outtakeTarget = -IntakeConfig.OUTTAKE_REVERSE_POWER;
             page4FeedGateStatus = FEED_GATE_REVERSING;
@@ -1926,6 +2702,43 @@ public final class CalibrationOpMode extends KodiOpMode {
 
         snapshot.leftFlywheelRpm = lastLeftFlyRpm;
         snapshot.rightFlywheelRpm = lastRightFlyRpm;
+        return transferTarget;
+    }
+
+    private void driveSotmCalMecanum(double dtSeconds) {
+        double vx = ControlsConfig.readForward(gamepad1) * SOTM_CAL_DRIVE_MAX_POWER;
+        double vy = ControlsConfig.readStrafe(gamepad1) * SOTM_CAL_DRIVE_MAX_POWER;
+        double omega = ControlsConfig.readTurn(gamepad1) * SOTM_CAL_DRIVE_MAX_POWER;
+        if (vx == ZERO_DOUBLE && vy == ZERO_DOUBLE && omega == ZERO_DOUBLE) {
+            stopDrivetrain(dtSeconds);
+            return;
+        }
+        double vyComp = vy * ChassisConfig.LATERAL_MULTIPLIER;
+        double flRaw = vx - vyComp - omega;
+        double frRaw = vx + vyComp + omega;
+        double blRaw = vx + vyComp - omega;
+        double brRaw = vx - vyComp + omega;
+        double maxMag = Math.max(
+                ONE_DOUBLE,
+                Math.max(
+                        Math.max(Math.abs(flRaw), Math.abs(frRaw)),
+                        Math.max(Math.abs(blRaw), Math.abs(brRaw))));
+        flMotor.setTargetPower(flRaw / maxMag);
+        frMotor.setTargetPower(frRaw / maxMag);
+        blMotor.setTargetPower(blRaw / maxMag);
+        brMotor.setTargetPower(brRaw / maxMag);
+        flMotor.flush(dtSeconds);
+        frMotor.flush(dtSeconds);
+        blMotor.flush(dtSeconds);
+        brMotor.flush(dtSeconds);
+    }
+
+    private double readSotmSpinCommand() {
+        double turn = ControlsConfig.readTurn(gamepad1);
+        if (Math.abs(turn) > ChassisConfig.JOYSTICK_DEADBAND) {
+            return turn;
+        }
+        return -readSpinStickX();
     }
 
     private void pollLimelightStatus() {
@@ -2036,27 +2849,106 @@ public final class CalibrationOpMode extends KodiOpMode {
                 camToTagZ,
                 measuredPitchRad,
                 ZERO_DOUBLE);
+
+        double cosP = Math.cos(measuredPitchRad);
+        double sinP = Math.sin(measuredPitchRad);
+        double camRightM = -camToTagY;
+        double camDownM = camToTagX * sinP - camToTagZ * cosP;
+        double camForwardM = camToTagX * cosP + camToTagZ * sinP;
+        kinematicArcCameraSolver.recordCameraSpaceObs(
+                liveLimelightPwm,
+                desiredTagDistM,
+                refTagRobotYM,
+                refTagHeightZM,
+                camRightM,
+                camDownM,
+                camForwardM,
+                measuredPitchRad,
+                ZERO_DOUBLE,
+                SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M);
     }
 
-    public CameraExtrinsicSolver.CameraExtrinsicResult solveAndCommitCameraExtrinsics() {
-        cameraExtrinsicSolver.setTargetPitchAnglesDeg(
-                snapshot.aprilTagUpPitchDeg,
-                snapshot.pollenDownPitchDeg);
-        CameraExtrinsicSolver.CameraExtrinsicResult res = cameraExtrinsicSolver.solve();
-        if (res.valid) {
-            snapshot.camOffsetXM = res.xCamMeters;
-            snapshot.camOffsetYM = res.yCamMeters;
-            snapshot.camHeightM = res.zCamMeters;
-            snapshot.limelightDatumOffsetDeg = Math.toDegrees(res.datumPitchOffsetRad);
-            snapshot.limelightServoSpanDeg = Math.abs(Math.toDegrees(res.pitchSlopeRadPerPwm));
+    public boolean recordCameraArcObservation(
+            double servoPwm,
+            double tagRobotXM,
+            double tagRobotYM,
+            double tagHeightZM,
+            double camRightM,
+            double camDownM,
+            double camForwardM,
+            double pnpRelPitchRad,
+            double tagNormalPitchRad) {
+        return kinematicArcCameraSolver.recordCameraSpaceObs(
+                servoPwm,
+                tagRobotXM,
+                tagRobotYM,
+                tagHeightZM,
+                camRightM,
+                camDownM,
+                camForwardM,
+                pnpRelPitchRad,
+                tagNormalPitchRad,
+                SensorConfig.LIMELIGHT_CAMERA_FORWARD_OFFSET_M);
+    }
+
+    public void resetCameraSolvers() {
+        cameraExtrinsicSolver.reset();
+        kinematicArcCameraSolver.reset();
+        kinematicArcCameraSolver.configure(
+                KinematicArcCameraSolver.DEFAULT_ANCHOR_PWM,
+                SensorConfig.LIMELIGHT_LEVER_X_M,
+                SensorConfig.LIMELIGHT_LEVER_Z_M,
+                arcSolveLeverArm);
+        lastCamScaleGateFailed = false;
+    }
+
+    public KinematicArcCameraSolver.ArcCameraResult solveAndCommitKinematicArcExtrinsics() {
+        kinematicArcCameraSolver.configure(
+                kinematicArcCameraSolver.getAnchorPwm(),
+                SensorConfig.LIMELIGHT_LEVER_X_M,
+                SensorConfig.LIMELIGHT_LEVER_Z_M,
+                arcSolveLeverArm);
+        KinematicArcCameraSolver.ArcCameraResult arcRes = kinematicArcCameraSolver.solve(
+                Math.toRadians(snapshot.aprilTagUpPitchDeg),
+                Math.toRadians(snapshot.pollenDownPitchDeg),
+                SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT);
+        boolean scaleOk = Double.isFinite(arcRes.tagSizeScaleRatio)
+                && Math.abs(arcRes.tagSizeScaleRatio - ONE_DOUBLE)
+                        <= KinematicArcCameraSolver.MAX_SCALE_RATIO_ERR;
+        lastCamScaleGateFailed =
+                (arcRes.observationCount >= KinematicArcCameraSolver.MIN_OBS) && !scaleOk;
+        if (arcRes.passed) {
+            snapshot.camOffsetXM = arcRes.aprilTagXCamM;
+            snapshot.camOffsetYM = arcRes.yCamM;
+            snapshot.camHeightM = arcRes.aprilTagZCamM;
+            committedFloorCamOffsetXM = arcRes.floorXCamM;
+            committedFloorCamHeightM = arcRes.floorZCamM;
+            committedHingeXM = arcRes.xHingeM;
+            committedHingeZM = arcRes.zHingeM;
+            committedLeverXM = arcRes.leverXM;
+            committedLeverZM = arcRes.leverZM;
+            snapshot.floorCamOffsetXM = committedFloorCamOffsetXM;
+            snapshot.floorCamHeightM = committedFloorCamHeightM;
+            snapshot.limelightHingeXM = committedHingeXM;
+            snapshot.limelightHingeZM = committedHingeZM;
+            snapshot.limelightLeverXM = committedLeverXM;
+            snapshot.limelightLeverZM = committedLeverZM;
+            committedArcAnchorDatumPitchDeg = Math.toDegrees(arcRes.datumPitchRad);
+            committedArcPitchSlopeDegPerPwm = Math.toDegrees(arcRes.pitchSlopeRadPerPwm);
+            double datumAt50Rad = arcRes.evaluatePitchRad(
+                    SensorConfig.LIMELIGHT_SERVO_DATUM_NORMALIZED,
+                    kinematicArcCameraSolver.getAnchorPwm());
+            snapshot.limelightDatumOffsetDeg = Math.toDegrees(datumAt50Rad);
+            snapshot.limelightServoSpanDeg = Math.abs(committedArcPitchSlopeDegPerPwm);
             snapshot.limelightServoDirSign =
-                    (res.pitchSlopeRadPerPwm >= ZERO_DOUBLE) ? ONE_DOUBLE : NEG_ONE_DOUBLE;
+                    (arcRes.pitchSlopeRadPerPwm >= ZERO_DOUBLE) ? ONE_DOUBLE : NEG_ONE_DOUBLE;
             snapshot.limelightAprilTagServoPos = MathUtil.clamp(
-                    res.aprilTagUpServoPwm,
+                    arcRes.aprilTagServoPwm,
                     SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
                     SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT);
             snapshot.limelightPollenServoPos = MathUtil.clamp(
-                    res.floorDownServoPwm,
+                    arcRes.floorServoPwm,
                     SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
                     SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT);
             liveZCamM = snapshot.camHeightM;
@@ -2066,9 +2958,55 @@ public final class CalibrationOpMode extends KodiOpMode {
                         snapshot.camOffsetXM,
                         snapshot.camOffsetYM,
                         snapshot.camHeightM);
+                vision.setFloorCameraExtrinsicsOverride(
+                        committedFloorCamOffsetXM,
+                        committedFloorCamHeightM);
             }
         }
+        return arcRes;
+    }
+
+    public CameraExtrinsicSolver.CameraExtrinsicResult solveAndCommitCameraExtrinsics() {
+        cameraExtrinsicSolver.setTargetPitchAnglesDeg(
+                snapshot.aprilTagUpPitchDeg,
+                snapshot.pollenDownPitchDeg);
+        CameraExtrinsicSolver.CameraExtrinsicResult res = cameraExtrinsicSolver.solve();
+        if (kinematicArcCameraSolver.getObservationCount() >= KinematicArcCameraSolver.MIN_OBS) {
+            KinematicArcCameraSolver.ArcCameraResult arcRes =
+                    solveAndCommitKinematicArcExtrinsics();
+            if (!arcRes.passed && !lastCamScaleGateFailed && res.valid) {
+                commitLegacyCameraExtrinsics(res);
+            }
+        } else if (res.valid) {
+            commitLegacyCameraExtrinsics(res);
+        }
         return res;
+    }
+
+    private void commitLegacyCameraExtrinsics(CameraExtrinsicSolver.CameraExtrinsicResult res) {
+        snapshot.camOffsetXM = res.xCamMeters;
+        snapshot.camOffsetYM = res.yCamMeters;
+        snapshot.camHeightM = res.zCamMeters;
+        snapshot.limelightDatumOffsetDeg = Math.toDegrees(res.datumPitchOffsetRad);
+        snapshot.limelightServoSpanDeg = Math.abs(Math.toDegrees(res.pitchSlopeRadPerPwm));
+        snapshot.limelightServoDirSign =
+                (res.pitchSlopeRadPerPwm >= ZERO_DOUBLE) ? ONE_DOUBLE : NEG_ONE_DOUBLE;
+        snapshot.limelightAprilTagServoPos = MathUtil.clamp(
+                res.aprilTagUpServoPwm,
+                SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT);
+        snapshot.limelightPollenServoPos = MathUtil.clamp(
+                res.floorDownServoPwm,
+                SensorConfig.LIMELIGHT_SERVO_MIN_LIMIT,
+                SensorConfig.LIMELIGHT_SERVO_MAX_LIMIT);
+        liveZCamM = snapshot.camHeightM;
+        liveXCamM = snapshot.camOffsetXM;
+        if (vision != null) {
+            vision.setCameraExtrinsicsOverride(
+                    snapshot.camOffsetXM,
+                    snapshot.camOffsetYM,
+                    snapshot.camHeightM);
+        }
     }
 
     private void syncHsvFromVisionIfUpdated() {
@@ -2932,18 +3870,23 @@ public final class CalibrationOpMode extends KodiOpMode {
         pollPinpoint();
         prevPoseEncoderX = currentEncoderX;
         prevPoseEncoderY = currentEncoderY;
+        prevPoseHeadingRad = currentUnwrappedHeadingRad;
     }
 
-    private void updateLivePoseFromPinpointDelta() {
+    private void updateLivePoseFromPinpointDelta(double dtSeconds) {
         if (pinpointProbe == null) {
             return;
         }
         pollPinpoint();
         int dxTicks = currentEncoderX - prevPoseEncoderX;
         int dyTicks = currentEncoderY - prevPoseEncoderY;
+        double dHeadingRad = currentUnwrappedHeadingRad - prevPoseHeadingRad;
         prevPoseEncoderX = currentEncoderX;
         prevPoseEncoderY = currentEncoderY;
-        if (dxTicks != ZERO_INT || dyTicks != ZERO_INT) {
+        prevPoseHeadingRad = currentUnwrappedHeadingRad;
+        if (dxTicks != ZERO_INT
+                || dyTicks != ZERO_INT
+                || Math.abs(dHeadingRad) > TIME_EPSILON_SEC) {
             double fwdSign = snapshot.pinpointForwardReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
             double strSign = snapshot.pinpointStrafeReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
             double dFwdM = fwdSign * ticksToMeters(dxTicks);
@@ -2951,9 +3894,17 @@ public final class CalibrationOpMode extends KodiOpMode {
             double heading = currentUnwrappedHeadingRad;
             double cosH = Math.cos(heading);
             double sinH = Math.sin(heading);
-            robotState.pose.x += dFwdM * cosH - dLeftM * sinH;
-            robotState.pose.y += dFwdM * sinH + dLeftM * cosH;
+            double dFieldX = dFwdM * cosH - dLeftM * sinH;
+            double dFieldY = dFwdM * sinH + dLeftM * cosH;
+            robotState.pose.x += dFieldX;
+            robotState.pose.y += dFieldY;
             robotState.pose.heading = MathUtil.wrapAngleRad(heading);
+            if (dtSeconds > TIME_EPSILON_SEC) {
+                robotState.fieldVelocity.set(
+                        dFieldX / dtSeconds,
+                        dFieldY / dtSeconds,
+                        dHeadingRad / dtSeconds);
+            }
         }
     }
 
@@ -2971,22 +3922,81 @@ public final class CalibrationOpMode extends KodiOpMode {
         }
     }
 
+    private double getActiveTicksPerMmX() {
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult scaleRes =
+                odometryScaleAndSkewSolver.getResult();
+        return scaleRes.passed ? scaleRes.ticksPerMmX : SensorConfig.PINPOINT_FOUR_BAR_TICKS_PER_MM;
+    }
+
+    private double getActiveTicksPerMmY() {
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult scaleRes =
+                odometryScaleAndSkewSolver.getResult();
+        return scaleRes.passed ? scaleRes.ticksPerMmY : SensorConfig.PINPOINT_FOUR_BAR_TICKS_PER_MM;
+    }
+
+    private void integrateCorOdometryTick() {
+        int dxTicks = currentEncoderX - corPrevEncX;
+        int dyTicks = currentEncoderY - corPrevEncY;
+        double dth = currentUnwrappedHeadingRad - corPrevHeadingRad;
+        double fwdSign = snapshot.pinpointForwardReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+        double strSign = snapshot.pinpointStrafeReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+        double dsxMm = fwdSign * (dxTicks / getActiveTicksPerMmX());
+        double dsyMm = strSign * (dyTicks / getActiveTicksPerMmY());
+        double corrDsx = dsxMm + stage3YFwdRotMm * dth;
+        double corrDsy = dsyMm - stage3XStrRotMm * dth;
+        double bodyDx;
+        double bodyDy;
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult scaleRes =
+                odometryScaleAndSkewSolver.getResult();
+        if (scaleRes.passed && scaleRes.requiresSoftwareDeskew) {
+            scaleRes.deskewInto(corrDsx, corrDsy, scratchDeskew2);
+            bodyDx = scratchDeskew2[ZERO_INT];
+            bodyDy = scratchDeskew2[ONE_INT];
+        } else {
+            bodyDx = corrDsx;
+            bodyDy = corrDsy;
+        }
+        double s;
+        double c;
+        if (Math.abs(dth) < SE2_SMALL_ANGLE_RAD) {
+            double d2 = dth * dth;
+            s = ONE_DOUBLE - (d2 / SIX_DOUBLE);
+            c = HALF_DOUBLE * dth - ((dth * d2) / TWENTY_FOUR_DOUBLE);
+        } else {
+            s = Math.sin(dth) / dth;
+            c = (ONE_DOUBLE - Math.cos(dth)) / dth;
+        }
+        double ldx = s * bodyDx - c * bodyDy;
+        double ldy = c * bodyDx + s * bodyDy;
+        double ch = Math.cos(corPrevHeadingRad);
+        double sh = Math.sin(corPrevHeadingRad);
+        corOdomXmm += ldx * ch - ldy * sh;
+        corOdomYmm += ldx * sh + ldy * ch;
+        corPrevEncX = currentEncoderX;
+        corPrevEncY = currentEncoderY;
+        corPrevHeadingRad = currentUnwrappedHeadingRad;
+    }
+
     public void startImuDriftAudit() {
+        imuRockRunning = false;
         if (deadWheelCalibrator.getImuSampleCount() > ZERO_INT) {
             deadWheelCalibrator.resetImuSamplesOnly();
         }
+        imuYawScalarCalibrator.resetStaticAudit();
         imuAuditRunning = true;
         imuAuditElapsedSec = ZERO_DOUBLE;
         imuSampleAccumSec = ZERO_DOUBLE;
         imuAuditPassed = false;
         pollPinpoint();
         deadWheelCalibrator.recordStaticImuSample(ZERO_DOUBLE, currentUnwrappedHeadingRad);
+        imuYawScalarCalibrator.recordStaticSample(ZERO_DOUBLE, currentUnwrappedHeadingRad);
     }
 
     public DeadWheelSpinCalibrator.SpinCalibrationResult finishImuDriftAudit() {
         imuAuditRunning = false;
         DeadWheelSpinCalibrator.SpinCalibrationResult res =
                 deadWheelCalibrator.evaluateStaticImuAudit();
+        imuYawScalarCalibrator.evaluateStaticAudit();
         imuTotalDriftRad = res.imuTotalDriftRad;
         imuDriftRateRadPerSec = res.imuDriftRateRadPerSec;
         imuRmsNoiseRad = res.imuRmsNoiseRad;
@@ -2994,6 +4004,20 @@ public final class CalibrationOpMode extends KodiOpMode {
         snapshot.imuAuditPassed = res.imuAuditPassed;
         snapshot.imuDriftDeg = Math.toDegrees(res.imuTotalDriftRad);
         return res;
+    }
+
+    public void startImuRockTest() {
+        imuAuditRunning = false;
+        imuYawScalarCalibrator.resetRockTest();
+        pollPinpoint();
+        imuYawScalarCalibrator.recordRockSample(currentUnwrappedHeadingRad);
+        imuRockRunning = true;
+    }
+
+    public ImuYawScalarCalibrator.YawScalarResult finishImuRockTest() {
+        imuRockRunning = false;
+        return imuYawScalarCalibrator.evaluateRockTest(
+                ImuYawScalarCalibrator.DEFAULT_APPLIED_ROCK_PEAK_TO_PEAK_RAD);
     }
 
     public void capturePinpointBaseline() {
@@ -3008,7 +4032,10 @@ public final class CalibrationOpMode extends KodiOpMode {
 
     public double latchForwardPushPolarity() {
         pollPinpoint();
-        latchedDeltaForwardM = ticksToMeters(currentEncoderX - baselineEncoderX);
+        int deltaFwdTicks = currentEncoderX - baselineEncoderX;
+        int deltaStrTicks = currentEncoderY - baselineEncoderY;
+        odometryScaleAndSkewSolver.recordForwardAxisPush(deltaFwdTicks, deltaStrTicks);
+        latchedDeltaForwardM = ticksToMeters(deltaFwdTicks);
         if (Math.abs(latchedDeltaForwardM) >= DeadWheelSpinCalibrator.MIN_PUSH_DISPLACEMENT_METERS) {
             forwardPushLatched = true;
             baselineEncoderX = currentEncoderX;
@@ -3023,7 +4050,10 @@ public final class CalibrationOpMode extends KodiOpMode {
 
     public boolean latchStrafePushAndDetectPolarity() {
         pollPinpoint();
-        latchedDeltaStrafeM = ticksToMeters(currentEncoderY - baselineEncoderY);
+        int deltaFwdTicks = currentEncoderX - baselineEncoderX;
+        int deltaStrTicks = currentEncoderY - baselineEncoderY;
+        odometryScaleAndSkewSolver.recordStrafeAxisPush(deltaFwdTicks, deltaStrTicks);
+        latchedDeltaStrafeM = ticksToMeters(deltaStrTicks);
         strafePushLatched = true;
         if (!forwardPushLatched) {
             return false;
@@ -3039,6 +4069,9 @@ public final class CalibrationOpMode extends KodiOpMode {
                     res.forwardPodDirection == DeadWheelSpinCalibrator.EncoderDirection.REVERSED;
             snapshot.pinpointStrafeReversed =
                     res.strafePodDirection == DeadWheelSpinCalibrator.EncoderDirection.REVERSED;
+            odometryScaleAndSkewSolver.setPodPolarities(
+                    snapshot.pinpointForwardReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE,
+                    snapshot.pinpointStrafeReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE);
             pinpointStep = PinpointStep.SPIN_TO_SOLVE_OFFSETS;
             capturePinpointBaseline();
         }
@@ -3049,23 +4082,236 @@ public final class CalibrationOpMode extends KodiOpMode {
         if (deadWheelCalibrator.getSpinSampleCount() > ZERO_INT) {
             deadWheelCalibrator.resetSpinSamplesOnly();
         }
+        driftSpinSolver.reset();
         capturePinpointBaseline();
+        spinElapsedSec = ZERO_DOUBLE;
+        prevSpinEncoderX = currentEncoderX;
+        prevSpinEncoderY = currentEncoderY;
+        driftSpinSolver.recordTick(ZERO_DOUBLE, currentUnwrappedHeadingRad, ZERO_DOUBLE, ZERO_DOUBLE);
         spinRecording = true;
     }
 
     public void stopSpinRecording() {
         spinRecording = false;
+        latchActiveDriftSpinIfPassed();
+    }
+
+    private void latchActiveDriftSpinIfPassed() {
+        DriftCompensatedSpinSolver.SpinFitResult fit = driftSpinSolver.solve();
+        if (fit.passed) {
+            if (fit.signedTurnRad > ZERO_DOUBLE) {
+                driftSpinSolver.latchCurrentAsCcw();
+            } else if (fit.signedTurnRad < ZERO_DOUBLE) {
+                driftSpinSolver.latchCurrentAsCw();
+            }
+        }
     }
 
     public DeadWheelSpinCalibrator.SpinCalibrationResult solveAndCommitSpinRegression() {
         spinRecording = false;
         DeadWheelSpinCalibrator.SpinCalibrationResult res =
                 deadWheelCalibrator.solveSpinRegression();
+        DriftCompensatedSpinSolver.SpinFitResult driftFit = driftSpinSolver.solve();
+        if (driftFit.passed) {
+            if (driftFit.signedTurnRad > ZERO_DOUBLE) {
+                driftSpinSolver.latchCurrentAsCcw();
+            } else if (driftFit.signedTurnRad < ZERO_DOUBLE) {
+                driftSpinSolver.latchCurrentAsCw();
+            }
+        }
+        DriftCompensatedSpinSolver.BidirectionalSpinResult biRes =
+                driftSpinSolver.solveBidirectional();
         if (res.regressionPassed) {
-            snapshot.pinpointForwardOffsetMm = res.yFwdOffset;
-            snapshot.pinpointStrafeOffsetMm = res.xStrafeOffset;
             snapshot.spinR2Forward = res.r2Forward;
             snapshot.spinR2Strafe = res.r2Strafe;
+        }
+        if (biRes.passed) {
+            snapshot.pinpointForwardOffsetMm = biRes.yFwdRotMm;
+            snapshot.pinpointStrafeOffsetMm = biRes.xStrafeRotMm;
+            stage3YFwdRotMm = biRes.yFwdRotMm;
+            stage3XStrRotMm = biRes.xStrafeRotMm;
+        } else if (driftFit.passed) {
+            snapshot.pinpointForwardOffsetMm = driftFit.yFwdMm;
+            snapshot.pinpointStrafeOffsetMm = driftFit.xStrafeMm;
+            stage3YFwdRotMm = driftFit.yFwdMm;
+            stage3XStrRotMm = driftFit.xStrafeMm;
+        } else if (res.regressionPassed) {
+            snapshot.pinpointForwardOffsetMm = res.yFwdOffset;
+            snapshot.pinpointStrafeOffsetMm = res.xStrafeOffset;
+            stage3YFwdRotMm = res.yFwdOffset;
+            stage3XStrRotMm = res.xStrafeOffset;
+        }
+        return res;
+    }
+
+    public void startYawScalarRun() {
+        pollPinpoint();
+        if (!yawOpticalCcwLatched
+                && !yawOpticalCwLatched
+                && !yawManualCcwLatched
+                && !yawManualCwLatched) {
+            yawRunActiveScalar = snapshot.pinpointYawScalar;
+        }
+        yawRunElapsedSec = ZERO_DOUBLE;
+        yawRunStartHeadingRad = currentUnwrappedHeadingRad;
+        imuYawScalarCalibrator.resetOpticalCrossings();
+        imuYawScalarCalibrator.recordHeadingSample(ZERO_DOUBLE, currentUnwrappedHeadingRad);
+        yawScalarRecording = true;
+    }
+
+    public void stopAndLatchYawScalarRun() {
+        pollPinpoint();
+        yawScalarRecording = false;
+        ImuYawScalarCalibrator.YawScalarResult r = imuYawScalarCalibrator.getResult();
+        if (r.opticalFullRevolutions >= ImuYawScalarCalibrator.MIN_REVOLUTIONS) {
+            if (r.opticalDeltaThetaRad > ZERO_DOUBLE
+                    && imuYawScalarCalibrator.latchOpticalAsCcw()) {
+                yawOpticalCcwLatched = true;
+            } else if (r.opticalDeltaThetaRad < ZERO_DOUBLE
+                    && imuYawScalarCalibrator.latchOpticalAsCw()) {
+                yawOpticalCwLatched = true;
+            }
+        }
+        double deltaTheta = currentUnwrappedHeadingRad - yawRunStartHeadingRad;
+        if (deltaTheta > ZERO_DOUBLE) {
+            yawManualCcwRevs = yawTargetRevolutions;
+            yawManualCcwDeltaThetaRad = deltaTheta;
+            yawManualCcwDurationSec = yawRunElapsedSec;
+            yawManualCcwLatched = true;
+        } else if (deltaTheta < ZERO_DOUBLE) {
+            yawManualCwRevs = yawTargetRevolutions;
+            yawManualCwDeltaThetaRad = deltaTheta;
+            yawManualCwDurationSec = yawRunElapsedSec;
+            yawManualCwLatched = true;
+        }
+    }
+
+    public ImuYawScalarCalibrator.YawScalarResult solveAndCommitYawScalar() {
+        if (yawScalarRecording) {
+            stopAndLatchYawScalarRun();
+        }
+        double staticBias = imuYawScalarCalibrator.getResult().staticBiasRadPerSec;
+        ImuYawScalarCalibrator.YawScalarResult res = imuYawScalarCalibrator.getResult();
+        boolean solved = false;
+        if (yawOpticalCcwLatched && yawOpticalCwLatched) {
+            res = imuYawScalarCalibrator.solveFromLatchedOptical(
+                    yawRunActiveScalar,
+                    staticBias);
+            solved = true;
+        } else if (yawManualCcwLatched && yawManualCwLatched) {
+            res = imuYawScalarCalibrator.solveBidirectional(
+                    yawRunActiveScalar,
+                    yawManualCcwRevs,
+                    yawManualCcwDeltaThetaRad,
+                    yawManualCcwDurationSec,
+                    yawManualCwRevs,
+                    yawManualCwDeltaThetaRad,
+                    yawManualCwDurationSec,
+                    staticBias);
+            solved = true;
+        }
+        if (solved && res.scalarPassed) {
+            snapshot.pinpointYawScalar = res.combinedScalar;
+        }
+        return res;
+    }
+
+    public void startWallRailRun() {
+        pollPinpoint();
+        wallRunStartEncX = currentEncoderX;
+        wallRunStartEncY = currentEncoderY;
+        wallRunStartHeadingRad = currentUnwrappedHeadingRad;
+        wallRunMaxHeadingExcursionRad = ZERO_DOUBLE;
+        wallRailRecording = true;
+    }
+
+    public boolean finishWallRailRun() {
+        pollPinpoint();
+        wallRailRecording = false;
+        wallRunMaxHeadingExcursionRad = Math.max(
+                wallRunMaxHeadingExcursionRad,
+                Math.abs(currentUnwrappedHeadingRad - wallRunStartHeadingRad));
+        int deltaFwd = currentEncoderX - wallRunStartEncX;
+        int deltaStr = currentEncoderY - wallRunStartEncY;
+        double deltaHeading = currentUnwrappedHeadingRad - wallRunStartHeadingRad;
+        if (!odometryScaleAndSkewSolver.getResult().polarityValid) {
+            double fwdSign = snapshot.pinpointForwardReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+            double strSign = snapshot.pinpointStrafeReversed ? NEG_ONE_DOUBLE : ONE_DOUBLE;
+            odometryScaleAndSkewSolver.setPodPolarities(fwdSign, strSign);
+        }
+        if (wallRailStrafeAxis) {
+            return odometryScaleAndSkewSolver.recordStrafeWallRun(
+                    wallRailRefDistMm,
+                    deltaFwd,
+                    deltaStr,
+                    deltaHeading,
+                    wallRunMaxHeadingExcursionRad);
+        }
+        return odometryScaleAndSkewSolver.recordForwardWallRun(
+                wallRailRefDistMm,
+                deltaFwd,
+                deltaStr,
+                deltaHeading,
+                wallRunMaxHeadingExcursionRad);
+    }
+
+    public OdometryScaleAndSkewSolver.ScaleAndSkewResult solveWallRailScaleAndSkew() {
+        if (wallRailRecording) {
+            finishWallRailRun();
+        }
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult res =
+                odometryScaleAndSkewSolver.solve(stage3YFwdRotMm, stage3XStrRotMm);
+        if (res.passed) {
+            snapshot.pinpointCustomTicksPerMm = res.ticksPerMmMean;
+            snapshot.pinpointUseCustomTicksPerMm = true;
+            snapshot.pinpointPodSkewFwdRad = res.fwdSkewRad;
+            snapshot.pinpointPodSkewStrRad = res.strSkewRad;
+        }
+        return res;
+    }
+
+    public boolean recordCornerDatumStop() {
+        pollPinpoint();
+        if (corOdomSeeded) {
+            integrateCorOdometryTick();
+        }
+        double halfL = ChassisConfig.LENGTH_C1_RETRACTED_MM * HALF_DOUBLE;
+        double halfW = ChassisConfig.CHASSIS_WIDTH_MM * HALF_DOUBLE;
+        boolean alongX = Math.abs(Math.cos(currentUnwrappedHeadingRad))
+                >= Math.abs(Math.sin(currentUnwrappedHeadingRad));
+        double trueGeomXmm = alongX ? halfL : halfW;
+        double trueGeomYmm = alongX ? halfW : halfL;
+        if (!corOdomSeeded) {
+            originReconciliationSolver.reset(currentUnwrappedHeadingRad);
+            corTheta0Rad = currentUnwrappedHeadingRad;
+            corOdomXmm = trueGeomXmm;
+            corOdomYmm = trueGeomYmm;
+            corPrevEncX = currentEncoderX;
+            corPrevEncY = currentEncoderY;
+            corPrevHeadingRad = currentUnwrappedHeadingRad;
+            corOdomSeeded = true;
+            return true;
+        }
+        boolean isClosure = (originReconciliationSolver.getCornerStopCount() >= ONE_INT)
+                && (Math.abs(MathUtil.wrapAngleRad(currentUnwrappedHeadingRad - corTheta0Rad))
+                        <= COR_CLOSURE_ANGLE_TOL_RAD);
+        return originReconciliationSolver.recordCornerStop(
+                currentUnwrappedHeadingRad,
+                corOdomXmm,
+                corOdomYmm,
+                trueGeomXmm,
+                trueGeomYmm,
+                isClosure);
+    }
+
+    public OriginReconciliationSolver.Result solveAndCommitOriginReconciliation() {
+        corFiducialRecording = false;
+        OriginReconciliationSolver.Result res = corFiducialMode
+                ? originReconciliationSolver.solveFiducialCircleFit(stage3YFwdRotMm, stage3XStrRotMm)
+                : originReconciliationSolver.solve(stage3YFwdRotMm, stage3XStrRotMm);
+        if (res.passed) {
+            snapshot.pinpointForwardOffsetMm = res.yFwdGeomMm;
+            snapshot.pinpointStrafeOffsetMm = res.xStrGeomMm;
         }
         return res;
     }
@@ -3285,6 +4531,8 @@ public final class CalibrationOpMode extends KodiOpMode {
                         TEL_CAM_R2,
                         cameraExtrinsicSolver.getResult().pitchR2,
                         FOUR_DEC);
+                formatCamArcInto(sbCamArc);
+                telemetryCompact.addData(TEL_CAM_ARC, sbCamArc);
             } else {
                 double pFwd = robotState.pollenRobotRelative.x;
                 double pLeft = robotState.pollenRobotRelative.y;
@@ -3397,10 +4645,19 @@ public final class CalibrationOpMode extends KodiOpMode {
             telemetryCompact.addDouble(TEL_STR_MM, snapshot.pinpointStrafeOffsetMm, TWO_DEC);
             telemetryCompact.addDouble(TEL_R2_FWD, res.r2Forward, FOUR_DEC);
             telemetryCompact.addDouble(TEL_R2_STR, res.r2Strafe, FOUR_DEC);
+            formatYawCalInto(sbYawCal);
+            formatWallCalInto(sbWallCal);
+            formatDriftSpinInto(sbDriftSpin);
+            formatCorOriginInto(sbCorOrigin);
+            telemetryCompact.addData(TEL_YAW_CAL, sbYawCal);
+            telemetryCompact.addData(TEL_WALL_CAL, sbWallCal);
+            telemetryCompact.addData(TEL_DRIFT_SPIN, sbDriftSpin);
+            telemetryCompact.addData(TEL_COR_ORIGIN, sbCorOrigin);
         } else {
-            String turretModeStr = (!turretLiveAim)
+            String turretModeStr = (!turretLiveAim && page4Mode == Page4Mode.LUT_TUNING)
                     ? STATUS_BENCH_LOCK
                     : (underHiveCanopy ? STATUS_UNDER_HIVE_INHIBIT : STATUS_LIVE_HIVE_AIM);
+            telemetryCompact.addData(TEL_P4_MODE, page4Mode);
             telemetryCompact.addDouble(TEL_DIST_HIVE, liveDistToHiveM, THREE_DEC);
             telemetryCompact.addData(TEL_CANOPY, underHiveCanopy ? STATUS_YES : STATUS_NO);
             telemetryCompact.addData(TEL_TURRET_MODE, turretModeStr);
@@ -3417,6 +4674,14 @@ public final class CalibrationOpMode extends KodiOpMode {
             telemetryCompact.addData(TEL_FLY_READY, flywheelReady ? STATUS_YES : STATUS_NO);
             telemetryCompact.addData(TEL_FLY_POL, flywheelPolarityWarn ? STATUS_REV_WARN : STATUS_OK);
             telemetryCompact.addData(TEL_FEED_GATE, page4FeedGateStatus);
+            formatTurretAimCalInto(sbTurretAimCal);
+            formatSotmStrafeInto(sbSotmStrafe);
+            formatSotmRadialInto(sbSotmRadial);
+            formatSotmSpinInto(sbSotmSpin);
+            telemetryCompact.addData(TEL_TURRET_AIM_CAL, sbTurretAimCal);
+            telemetryCompact.addData(TEL_SOTM_STRAFE, sbSotmStrafe);
+            telemetryCompact.addData(TEL_SOTM_RADIAL, sbSotmRadial);
+            telemetryCompact.addData(TEL_SOTM_SPIN, sbSotmSpin);
         }
     }
 
@@ -3542,6 +4807,222 @@ public final class CalibrationOpMode extends KodiOpMode {
         appendFixedDouble(sb, amps, TWO_DEC);
         sb.append(UNIT_AMPS_PIPE);
         appendFixedDouble(sb, rpm, ZERO_DEC);
+    }
+
+    private void formatYawCalInto(StringBuilder sb) {
+        ImuYawScalarCalibrator.YawScalarResult r = imuYawScalarCalibrator.getResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, yawTargetRevolutions);
+        sb.append(SPACE_CHAR);
+        sb.append(yawScalarRecording ? STATUS_ACTIVE : (imuRockRunning ? STATUS_ROCK : STATUS_IDLE));
+        sb.append(PREFIX_OPT);
+        appendSignedLong(sb, r.opticalCrossingCount);
+        sb.append(SLASH_CHAR);
+        appendSignedLong(sb, r.opticalFullRevolutions);
+        sb.append(PREFIX_SC);
+        appendFixedDouble(sb, r.combinedScalar, FOUR_DEC);
+        sb.append(PREFIX_ASYM);
+        appendFixedDouble(sb, r.asymmetryFraction * PERCENT_SCALE, TWO_DEC);
+        sb.append(PREFIX_TILT);
+        appendFixedDouble(sb, r.estimatedTiltDeg, TWO_DEC);
+        sb.append(SPACE_CHAR);
+        sb.append(r.scalarPassed ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatWallCalInto(StringBuilder sb) {
+        OdometryScaleAndSkewSolver.ScaleAndSkewResult r = odometryScaleAndSkewSolver.getResult();
+        sb.setLength(ZERO_INT);
+        sb.append(wallRailStrafeAxis ? STATUS_STR : STATUS_FWD);
+        if (wallRailRecording) {
+            sb.append(SPACE_CHAR);
+            sb.append(STATUS_ACTIVE);
+        }
+        sb.append(PREFIX_REF);
+        appendFixedDouble(sb, wallRailRefDistMm, ONE_DEC);
+        sb.append(PREFIX_RUNS);
+        appendSignedLong(sb, odometryScaleAndSkewSolver.getForwardWallRunCount());
+        sb.append(SLASH_CHAR);
+        appendSignedLong(sb, odometryScaleAndSkewSolver.getStrafeWallRunCount());
+        sb.append(PREFIX_KXY);
+        appendFixedDouble(sb, r.ticksPerMmX, THREE_DEC);
+        sb.append(SLASH_CHAR);
+        appendFixedDouble(sb, r.ticksPerMmY, THREE_DEC);
+        sb.append(PREFIX_SKEW);
+        appendFixedDouble(sb, Math.toDegrees(r.fwdSkewRad), TWO_DEC);
+        sb.append(SLASH_CHAR);
+        appendFixedDouble(sb, Math.toDegrees(r.strSkewRad), TWO_DEC);
+        sb.append(SPACE_CHAR);
+        sb.append(r.faultCode.name());
+        sb.append(SPACE_CHAR);
+        sb.append(r.passed ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatDriftSpinInto(StringBuilder sb) {
+        DriftCompensatedSpinSolver.SpinFitResult single = driftSpinSolver.getSingleDirectionResult();
+        DriftCompensatedSpinSolver.BidirectionalSpinResult bi =
+                driftSpinSolver.getBidirectionalResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_S_STATE);
+        sb.append(single.passed ? STATUS_PASS : STATUS_WAIT);
+        sb.append(PREFIX_BI_STATE);
+        sb.append(bi.passed ? STATUS_PASS : STATUS_WAIT);
+        sb.append(PREFIX_RMS);
+        appendFixedDouble(sb, single.rmsResidualMm, TWO_DEC);
+        sb.append(PREFIX_SPR);
+        appendFixedDouble(sb, bi.maxDirectionSpreadMm, TWO_DEC);
+        sb.append(PREFIX_CREEP);
+        appendFixedDouble(sb, bi.creepCxMmPerRad, TWO_DEC);
+        sb.append(SLASH_CHAR);
+        appendFixedDouble(sb, bi.creepCyMmPerRad, TWO_DEC);
+    }
+
+    private void formatCorOriginInto(StringBuilder sb) {
+        OriginReconciliationSolver.Result r = originReconciliationSolver.getResult();
+        int count = corFiducialMode
+                ? originReconciliationSolver.getFiducialSampleCount()
+                : originReconciliationSolver.getCornerStopCount();
+        sb.setLength(ZERO_INT);
+        sb.append(corFiducialMode ? STATUS_FID : STATUS_CORNER);
+        if (corFiducialRecording) {
+            sb.append(SPACE_CHAR);
+            sb.append(STATUS_ACTIVE);
+        }
+        sb.append(PREFIX_N_SPACE);
+        appendSignedLong(sb, count);
+        sb.append(PREFIX_DXDY);
+        appendFixedDouble(sb, r.dxCorMm, TWO_DEC);
+        sb.append(SLASH_CHAR);
+        appendFixedDouble(sb, r.dyCorMm, TWO_DEC);
+        sb.append(PREFIX_RMS);
+        appendFixedDouble(sb, r.rmsResidualMm, TWO_DEC);
+        sb.append(PREFIX_CLS);
+        appendFixedDouble(sb, r.closureErrorMm, TWO_DEC);
+        sb.append(SPACE_CHAR);
+        sb.append(r.passed ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatCamArcInto(StringBuilder sb) {
+        KinematicArcCameraSolver.ArcCameraResult r = kinematicArcCameraSolver.getResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, kinematicArcCameraSolver.getObservationCount());
+        sb.append(PREFIX_SC_EQ);
+        appendFixedDouble(sb, r.tagSizeScaleRatio, THREE_DEC);
+        sb.append(SLASH_CHAR);
+        appendFixedDouble(sb, TAG_SIZE_MM, TWO_DEC);
+        sb.append(UNIT_MM_SLASH);
+        sb.append(PREFIX_R2_EQ);
+        appendFixedDouble(sb, r.pitchR2, FOUR_DEC);
+        sb.append(PREFIX_H_PAREN);
+        appendFixedDouble(sb, r.xHingeM, THREE_DEC);
+        sb.append(COMMA_SPACE);
+        appendFixedDouble(sb, r.zHingeM, THREE_DEC);
+        sb.append(PREFIX_L_PAREN);
+        appendFixedDouble(sb, r.leverXM, THREE_DEC);
+        sb.append(COMMA_SPACE);
+        appendFixedDouble(sb, r.leverZM, THREE_DEC);
+        sb.append(PREFIX_UP_PAREN);
+        appendFixedDouble(sb, r.aprilTagXCamM, THREE_DEC);
+        sb.append(COMMA_SPACE);
+        appendFixedDouble(sb, r.aprilTagZCamM, THREE_DEC);
+        sb.append(PREFIX_DN_PAREN);
+        appendFixedDouble(sb, r.floorXCamM, THREE_DEC);
+        sb.append(COMMA_SPACE);
+        appendFixedDouble(sb, r.floorZCamM, THREE_DEC);
+        sb.append(RPAREN);
+        sb.append(SPACE_CHAR);
+        sb.append(lastCamScaleGateFailed
+                ? STATUS_SCALE_ERR
+                : (r.passed ? STATUS_PASS : STATUS_WAIT));
+    }
+
+    private void formatTurretAimCalInto(StringBuilder sb) {
+        TurretAimCalibrator.TurretCalibrationResult r = turretAimCalibrator.getResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, turretAimCalibrator.getObservationCount());
+        sb.append(PREFIX_D_EQ);
+        appendFixedDouble(sb, turretAimMarkerDistM, TWO_DEC);
+        sb.append(PREFIX_SIGN_EQ);
+        appendSignedLong(sb, lastTurretJogApproachSign);
+        sb.append(PREFIX_C_EQ);
+        appendFixedDouble(sb, r.centerPwm, FOUR_DEC);
+        sb.append(PREFIX_K_EQ);
+        appendFixedDouble(sb, r.effectiveRadPerPwm, THREE_DEC);
+        sb.append(PREFIX_GR_EQ);
+        appendFixedDouble(sb, r.measuredGearRatio, THREE_DEC);
+        sb.append(PREFIX_P_PAREN);
+        appendFixedDouble(sb, r.turretOffsetXMeters, THREE_DEC);
+        sb.append(COMMA_SPACE);
+        appendFixedDouble(sb, r.turretOffsetYMeters, THREE_DEC);
+        sb.append(PREFIX_BL_EQ);
+        appendFixedDouble(sb, r.fullBacklashDeg, TWO_DEC);
+        sb.append(UNIT_DEG_R2);
+        appendFixedDouble(sb, r.r2Fit, FOUR_DEC);
+        sb.append(SPACE_CHAR);
+        sb.append(r.valid ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatSotmStrafeInto(StringBuilder sb) {
+        DynamicSotmCalibrator.StrafeTofResult r = dynamicSotmCalibrator.getStrafeResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, dynamicSotmCalibrator.getStrafeShotCount());
+        sb.append(PREFIX_MISS_EQ);
+        appendFixedDouble(sb, sotmPendingMissM, TWO_DEC);
+        sb.append(PREFIX_VY_EQ);
+        appendFixedDouble(sb, liveTargetLateralVyMps, TWO_DEC);
+        sb.append(PREFIX_TEFF_EQ);
+        appendFixedDouble(sb, r.solvedTeffSec, THREE_DEC);
+        sb.append(PREFIX_DT_EQ);
+        appendFixedDouble(sb, r.deltaTeffSec, THREE_DEC);
+        sb.append(UNIT_S_RMS);
+        appendFixedDouble(sb, r.rmsMissMeters, THREE_DEC);
+        sb.append(UNIT_M_SPACE);
+        sb.append(r.passed ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatSotmRadialInto(StringBuilder sb) {
+        DynamicSotmCalibrator.RadialDiagnosticResult r = dynamicSotmCalibrator.getRadialResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, dynamicSotmCalibrator.getRadialShotCount());
+        sb.append(PREFIX_MISS_EQ);
+        appendFixedDouble(sb, sotmPendingMissM, TWO_DEC);
+        sb.append(PREFIX_VX_EQ);
+        appendFixedDouble(sb, liveTargetRadialVxMps, TWO_DEC);
+        sb.append(PREFIX_L_EQ);
+        appendFixedDouble(sb, r.lipschitzConstant, THREE_DEC);
+        sb.append(PREFIX_DTRAD_EQ);
+        appendFixedDouble(sb, r.deltaTradSec, THREE_DEC);
+        sb.append(PREFIX_TAUH_EQ);
+        appendFixedDouble(sb, r.recommendedHoodLeadTauSec, THREE_DEC);
+        sb.append(SPACE_CHAR);
+        sb.append(r.classification.name());
+        sb.append(SPACE_CHAR);
+        sb.append(r.passed ? STATUS_PASS : STATUS_WAIT);
+    }
+
+    private void formatSotmSpinInto(StringBuilder sb) {
+        DynamicSotmCalibrator.SpinLatencyResult r = dynamicSotmCalibrator.getSpinResult();
+        sb.setLength(ZERO_INT);
+        sb.append(PREFIX_N_EQ);
+        appendSignedLong(sb, dynamicSotmCalibrator.getSpinShotCount());
+        sb.append(PREFIX_MISS_EQ);
+        appendFixedDouble(sb, sotmPendingMissM, TWO_DEC);
+        sb.append(PREFIX_OMEGA_EQ);
+        appendFixedDouble(sb, liveChassisOmegaRadPerSec, TWO_DEC);
+        sb.append(PREFIX_TAU_EQ);
+        appendFixedDouble(sb, r.solvedTauSec * MS_PER_SEC, ONE_DEC);
+        sb.append(PREFIX_DTAU_EQ);
+        appendFixedDouble(sb, r.deltaTauSec * MS_PER_SEC, ONE_DEC);
+        sb.append(PREFIX_BL_MS);
+        appendFixedDouble(sb, r.residualFullBacklashDeg, TWO_DEC);
+        sb.append(UNIT_DEG_RMS);
+        appendFixedDouble(sb, r.rmsMissMeters, THREE_DEC);
+        sb.append(UNIT_M_SPACE);
+        sb.append(r.passed ? STATUS_PASS : STATUS_WAIT);
     }
 
     private void appendUnsignedLong(StringBuilder sb, long value) {
@@ -3807,12 +5288,22 @@ public final class CalibrationOpMode extends KodiOpMode {
             return;
         }
         imuAuditRunning = false;
+        imuRockRunning = false;
         spinRecording = false;
+        yawScalarRecording = false;
+        wallRailRecording = false;
+        corFiducialRecording = false;
         pinpointStep = step;
         if (step == PinpointStep.PUSH_FORWARD_POLARITY
                 || step == PinpointStep.PUSH_LEFT_POLARITY
-                || step == PinpointStep.SPIN_TO_SOLVE_OFFSETS) {
+                || step == PinpointStep.SPIN_TO_SOLVE_OFFSETS
+                || step == PinpointStep.YAW_SCALAR_MULTI_TURN
+                || step == PinpointStep.WALL_RAIL_SCALE_AND_SKEW
+                || step == PinpointStep.CORNER_4_HEADING_COR) {
             capturePinpointBaseline();
+            if (step == PinpointStep.CORNER_4_HEADING_COR) {
+                corOdomSeeded = false;
+            }
         }
     }
 
@@ -3842,6 +5333,22 @@ public final class CalibrationOpMode extends KodiOpMode {
 
     public DeadWheelSpinCalibrator getDeadWheelCalibrator() {
         return deadWheelCalibrator;
+    }
+
+    public ImuYawScalarCalibrator getImuYawScalarCalibrator() {
+        return imuYawScalarCalibrator;
+    }
+
+    public OdometryScaleAndSkewSolver getOdometryScaleAndSkewSolver() {
+        return odometryScaleAndSkewSolver;
+    }
+
+    public DriftCompensatedSpinSolver getDriftCompensatedSpinSolver() {
+        return driftSpinSolver;
+    }
+
+    public OriginReconciliationSolver getOriginReconciliationSolver() {
+        return originReconciliationSolver;
     }
 
     public CameraExtrinsicSolver getCameraExtrinsicSolver() {
@@ -4066,6 +5573,65 @@ public final class CalibrationOpMode extends KodiOpMode {
         return spinRecording;
     }
 
+    public boolean isImuRockRunning() {
+        return imuRockRunning;
+    }
+
+    public boolean isYawScalarRecording() {
+        return yawScalarRecording;
+    }
+
+    public int getYawTargetRevolutions() {
+        return yawTargetRevolutions;
+    }
+
+    public void setYawTargetRevolutions(int revolutions) {
+        yawTargetRevolutions = Math.max(
+                ImuYawScalarCalibrator.MIN_REVOLUTIONS,
+                Math.min(MAX_YAW_REVOLUTIONS, revolutions));
+    }
+
+    public boolean isWallRailRecording() {
+        return wallRailRecording;
+    }
+
+    public boolean isWallRailStrafeAxis() {
+        return wallRailStrafeAxis;
+    }
+
+    public double getWallRailRefDistMm() {
+        return wallRailRefDistMm;
+    }
+
+    public void setWallRailRefDistMm(double distMm) {
+        if (Double.isFinite(distMm)) {
+            wallRailRefDistMm = MathUtil.clamp(
+                    distMm,
+                    OdometryScaleAndSkewSolver.MIN_WALL_RUN_DISTANCE_MM,
+                    MAX_WALL_RAIL_DIST_MM);
+        }
+    }
+
+    public boolean isCorFiducialMode() {
+        return corFiducialMode;
+    }
+
+    public boolean isCorFiducialRecording() {
+        return corFiducialRecording;
+    }
+
+    public boolean isCorOdomSeeded() {
+        return corOdomSeeded;
+    }
+
+    public double getStage3YFwdRotMm() {
+        return stage3YFwdRotMm;
+    }
+
+    public double getStage3XStrRotMm() {
+        return stage3XStrRotMm;
+    }
+
     public double getLastColorDistMm() {
         return lastColorDistMm;
     }
@@ -4132,5 +5698,276 @@ public final class CalibrationOpMode extends KodiOpMode {
 
     public String getLastDumpSummary() {
         return lastDumpSummary;
+    }
+
+    public KinematicArcCameraSolver getKinematicArcCameraSolver() {
+        return kinematicArcCameraSolver;
+    }
+
+    public boolean isArcSolveLeverArm() {
+        return arcSolveLeverArm;
+    }
+
+    public void setArcSolveLeverArm(boolean solveLeverArm) {
+        this.arcSolveLeverArm = solveLeverArm;
+        kinematicArcCameraSolver.configure(
+                kinematicArcCameraSolver.getAnchorPwm(),
+                SensorConfig.LIMELIGHT_LEVER_X_M,
+                SensorConfig.LIMELIGHT_LEVER_Z_M,
+                this.arcSolveLeverArm);
+    }
+
+    public boolean isCameraTagScaleRatioValid() {
+        KinematicArcCameraSolver.ArcCameraResult res = kinematicArcCameraSolver.getResult();
+        return !lastCamScaleGateFailed
+                && res.observationCount >= KinematicArcCameraSolver.MIN_OBS
+                && Double.isFinite(res.tagSizeScaleRatio)
+                && Math.abs(res.tagSizeScaleRatio - ONE_DOUBLE)
+                        <= KinematicArcCameraSolver.MAX_SCALE_RATIO_ERR;
+    }
+
+    public boolean isLastCamScaleGateFailed() {
+        return lastCamScaleGateFailed;
+    }
+
+    public double getCommittedFloorCamOffsetXM() {
+        return committedFloorCamOffsetXM;
+    }
+
+    public double getCommittedFloorCamHeightM() {
+        return committedFloorCamHeightM;
+    }
+
+    public double getCommittedHingeXM() {
+        return committedHingeXM;
+    }
+
+    public double getCommittedHingeZM() {
+        return committedHingeZM;
+    }
+
+    public double getCommittedLeverXM() {
+        return committedLeverXM;
+    }
+
+    public double getCommittedLeverZM() {
+        return committedLeverZM;
+    }
+
+    public double getCommittedArcAnchorDatumPitchDeg() {
+        return committedArcAnchorDatumPitchDeg;
+    }
+
+    public double getCommittedArcPitchSlopeDegPerPwm() {
+        return committedArcPitchSlopeDegPerPwm;
+    }
+
+    public Page4Mode getPage4Mode() {
+        return page4Mode;
+    }
+
+    public void setPage4Mode(Page4Mode mode) {
+        if (mode != null) {
+            this.page4Mode = mode;
+            stopAllMotors(DEFAULT_DT_SEC);
+            this.sotmLaunchLatched = false;
+        }
+    }
+
+    public TurretAimCalibrator getTurretAimCalibrator() {
+        return turretAimCalibrator;
+    }
+
+    public DynamicSotmCalibrator getDynamicSotmCalibrator() {
+        return dynamicSotmCalibrator;
+    }
+
+    public SotmSolver getSotmSolver() {
+        return sotmSolver;
+    }
+
+    public double getTurretAimMarkerDistM() {
+        return turretAimMarkerDistM;
+    }
+
+    public void setTurretAimMarkerDistM(double distM) {
+        if (Double.isFinite(distM)) {
+            turretAimMarkerDistM = MathUtil.clamp(distM, MIN_TAG_DIST_M, MAX_LUT_DISTANCE_M);
+        }
+    }
+
+    public int getLastTurretJogApproachSign() {
+        return lastTurretJogApproachSign;
+    }
+
+    public double getSotmPendingMissM() {
+        return sotmPendingMissM;
+    }
+
+    public void setSotmPendingMissM(double missM) {
+        if (Double.isFinite(missM)) {
+            sotmPendingMissM = MathUtil.clamp(missM, -SOTM_MISS_MAX_ABS_M, SOTM_MISS_MAX_ABS_M);
+        }
+    }
+
+    public boolean isLastSotmShotAccepted() {
+        return lastSotmShotAccepted;
+    }
+
+    public boolean isSotmLaunchLatched() {
+        return sotmLaunchLatched;
+    }
+
+    public boolean recordTurretAimObservation(
+            double robotHeadingRad,
+            double servoPwmNormalized,
+            double targetDistanceMeters,
+            int approachDirectionSign) {
+        return turretAimCalibrator.recordObservation(
+                robotHeadingRad,
+                servoPwmNormalized,
+                targetDistanceMeters,
+                approachDirectionSign);
+    }
+
+    public TurretAimCalibrator.TurretCalibrationResult solveAndCommitTurretAim() {
+        TurretAimCalibrator.TurretCalibrationResult res = turretAimCalibrator.solve();
+        if (res.valid) {
+            snapshot.turretCenterPwm = MathUtil.clamp(
+                    res.centerPwm,
+                    TURRET_CENTER_MIN_PWM,
+                    TURRET_CENTER_MAX_PWM);
+            snapshot.turretGearRatio = res.measuredGearRatio;
+            committedTurretPivotXM = res.turretOffsetXMeters;
+            committedTurretPivotYM = res.turretOffsetYMeters;
+            committedTurretRadPerPwm = res.effectiveRadPerPwm;
+            committedTurretBacklashHalfRad = res.backlashHalfAngleRad;
+            snapshot.turretPivotOffsetXM = committedTurretPivotXM;
+            snapshot.turretPivotOffsetYM = committedTurretPivotYM;
+            snapshot.turretBacklashHalfRad = committedTurretBacklashHalfRad;
+            if (sotmSolver != null) {
+                sotmSolver.setCenterPwm(snapshot.turretCenterPwm);
+                sotmSolver.setGearReduction(
+                        TurretConfig.TURRET_SERVO_MAX_DEG,
+                        snapshot.turretGearRatio);
+                sotmSolver.setTurretPivotOffset(
+                        committedTurretPivotXM,
+                        committedTurretPivotYM);
+                sotmSolver.setBacklashHalfAngleRad(committedTurretBacklashHalfRad);
+            }
+        }
+        return res;
+    }
+
+    public boolean recordSotmStrafeShot(
+            double lateralVyMps,
+            double omegaRadPerSec,
+            double lateralAccelMps2,
+            double signedMissLeftMeters) {
+        lastSotmShotAccepted = dynamicSotmCalibrator.recordStrafeShot(
+                lateralVyMps,
+                omegaRadPerSec,
+                lateralAccelMps2,
+                signedMissLeftMeters);
+        return lastSotmShotAccepted;
+    }
+
+    public DynamicSotmCalibrator.StrafeTofResult solveAndCommitSotmStrafeTeff() {
+        DynamicSotmCalibrator.StrafeTofResult res =
+                dynamicSotmCalibrator.solveStrafeTeff(snapshot.lutTofSec[lutKnotIndex]);
+        if (res.passed) {
+            snapshot.lutTofSec[lutKnotIndex] = MathUtil.clamp(
+                    res.solvedTeffSec,
+                    BallisticProfile.MIN_TOF_SECONDS,
+                    MAX_LUT_TOF_SEC);
+            rebuildActiveBallisticProfile();
+        }
+        return res;
+    }
+
+    public boolean recordSotmRadialShot(double radialVxMps, double signedDistanceMissMeters) {
+        lastSotmShotAccepted =
+                dynamicSotmCalibrator.recordRadialShot(radialVxMps, signedDistanceMissMeters);
+        return lastSotmShotAccepted;
+    }
+
+    public DynamicSotmCalibrator.RadialDiagnosticResult solveSotmRadialDiagnostic() {
+        double maxSlope = ZERO_DOUBLE;
+        for (int i = ZERO_INT; i < snapshot.lutDistancesM.length - ONE_INT; i++) {
+            double dd = snapshot.lutDistancesM[i + ONE_INT] - snapshot.lutDistancesM[i];
+            if (dd > MIN_SAFE_DENOM) {
+                double slope = Math.abs(snapshot.lutTofSec[i + ONE_INT] - snapshot.lutTofSec[i]) / dd;
+                if (slope > maxSlope) {
+                    maxSlope = slope;
+                }
+            }
+        }
+        DynamicSotmCalibrator.RadialDiagnosticResult res =
+                dynamicSotmCalibrator.solveRadialDiagnostic(
+                        ChassisConfig.MAX_FREE_SPEED_M_PER_S,
+                        maxSlope);
+        if (res.passed) {
+            committedRadialHoodLeadTauSec = res.recommendedHoodLeadTauSec;
+        }
+        return res;
+    }
+
+    public boolean recordSotmSpinShot(
+            double omegaRadPerSec,
+            double losRateRadPerSec,
+            double targetDistMeters,
+            double turretAngleRad,
+            double angularAccelRadPerSec2,
+            double signedMissLeftMeters) {
+        lastSotmShotAccepted = dynamicSotmCalibrator.recordSpinShot(
+                omegaRadPerSec,
+                losRateRadPerSec,
+                targetDistMeters,
+                turretAngleRad,
+                angularAccelRadPerSec2,
+                signedMissLeftMeters);
+        return lastSotmShotAccepted;
+    }
+
+    public DynamicSotmCalibrator.SpinLatencyResult solveAndCommitSotmSpinLatency() {
+        DynamicSotmCalibrator.SpinLatencyResult res =
+                dynamicSotmCalibrator.solveSpinLatency(committedServoPhaseLagSec);
+        if (res.passed) {
+            committedServoPhaseLagSec = res.solvedTauSec;
+            committedResidualBacklashRad = res.residualBacklashRad;
+            snapshot.turretServoPhaseLagSec = committedServoPhaseLagSec;
+            if (sotmSolver != null) {
+                sotmSolver.setServoPhaseLagSec(committedServoPhaseLagSec);
+            }
+        }
+        return res;
+    }
+
+    public double getCommittedTurretPivotXM() {
+        return committedTurretPivotXM;
+    }
+
+    public double getCommittedTurretPivotYM() {
+        return committedTurretPivotYM;
+    }
+
+    public double getCommittedTurretRadPerPwm() {
+        return committedTurretRadPerPwm;
+    }
+
+    public double getCommittedTurretBacklashHalfRad() {
+        return committedTurretBacklashHalfRad;
+    }
+
+    public double getCommittedServoPhaseLagSec() {
+        return committedServoPhaseLagSec;
+    }
+
+    public double getCommittedResidualBacklashRad() {
+        return committedResidualBacklashRad;
+    }
+
+    public double getCommittedRadialHoodLeadTauSec() {
+        return committedRadialHoodLeadTauSec;
     }
 }
