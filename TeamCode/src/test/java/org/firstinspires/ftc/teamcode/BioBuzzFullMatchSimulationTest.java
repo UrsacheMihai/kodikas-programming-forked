@@ -140,10 +140,10 @@ public final class BioBuzzFullMatchSimulationTest {
     private static final double AUDIENCE_DISLODGED_X_3_M = 0.36;
     private static final double AUDIENCE_DISLODGED_X_4_M = 0.29;
 
-    private static final double SCORING_DISLODGED_Y_1_M = 3.15;
-    private static final double SCORING_DISLODGED_Y_2_M = 3.22;
-    private static final double SCORING_DISLODGED_Y_3_M = 3.29;
-    private static final double SCORING_DISLODGED_Y_4_M = 3.36;
+    private static final double SCORING_DISLODGED_Y_1_M = 3.0857;
+    private static final double SCORING_DISLODGED_Y_2_M = 3.1557;
+    private static final double SCORING_DISLODGED_Y_3_M = 3.2257;
+    private static final double SCORING_DISLODGED_Y_4_M = 3.2957;
 
     private static final double SOLO_LZ_BALL_1_X_M = 0.25;
     private static final double SOLO_LZ_BALL_2_X_M = 0.20;
